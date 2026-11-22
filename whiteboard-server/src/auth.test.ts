@@ -52,13 +52,31 @@ describe("whiteboard-server auth", () => {
   it("blocks repeated failed logins", () => {
     const limiter = new LoginRateLimiter();
     for (let i = 0; i < 10; i++) {
-      expect(limiter.isBlocked("ip|maya")).toBe(false);
-      limiter.fail("ip|maya");
+      expect(limiter.blockedUntil("ip", "maya")).toBe(null);
+      limiter.fail("ip", i % 2 ? " Maya " : "maya");
     }
-    expect(limiter.isBlocked("ip|maya")).toBe(true);
-    expect(limiter.isBlocked("ip|other")).toBe(false);
-    limiter.reset("ip|maya");
-    expect(limiter.isBlocked("ip|maya")).toBe(false);
+    expect(limiter.blockedUntil("ip", "maya")).toBeGreaterThan(Date.now());
+    expect(limiter.blockedUntil("ip", "other")).toBe(null);
+    expect(limiter.blockedUntil("ip2", "maya")).toBe(null);
+    limiter.reset("ip", "MAYA");
+    expect(limiter.blockedUntil("ip", "maya")).toBe(null);
+  });
+
+  it("lets admins see and clear lockouts per username, from every IP", () => {
+    const limiter = new LoginRateLimiter();
+    for (let i = 0; i < 10; i++) {
+      limiter.fail("ip1", "maya");
+      limiter.fail("ip2", "maya");
+      limiter.fail("ip1", "omar");
+    }
+    limiter.fail("ip1", "lee");
+    const locked = limiter.lockedUsernames();
+    expect([...locked.keys()].sort()).toEqual(["maya", "omar"]);
+    limiter.unlock("Maya");
+    expect(limiter.blockedUntil("ip1", "maya")).toBe(null);
+    expect(limiter.blockedUntil("ip2", "maya")).toBe(null);
+    expect(limiter.blockedUntil("ip1", "omar")).not.toBe(null);
+    expect([...limiter.lockedUsernames().keys()]).toEqual(["omar"]);
   });
 
   it("only accepts safe ids (they end up in file paths)", () => {

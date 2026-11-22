@@ -91,6 +91,7 @@ Replacing an image's data (a preview by the full picture) needed an option on `a
 - Undo/redo history resets when switching pages (Excalidraw has no API to save and restore history per page).
 - Undo/redo only covers your own changes (as in Excalidraw collaboration).
 - One server process (no horizontal scaling); live papers are in memory.
+- Failed sign-ins are counted in memory (a restart forgets them, and lockouts) and not logged, so an admin sees that someone is locked out but not which passwords or devices failed.
 - PDF import: text that relies on non-embedded fonts/CMaps (some CJK PDFs) may render with fallback fonts, as pdf.js standard fonts/CMaps aren't bundled.
 - The dashboard cover only updates from the first page and from people who can edit.
 - Guests are identified by a random id in their browser; their name is whatever they typed (or `?name=`).

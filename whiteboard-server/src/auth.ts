@@ -123,41 +123,85 @@ export const serializeSessionCookie = (
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILURES = 10;
 
-/** limits failed login attempts per (ip, username) pair */
-export class LoginRateLimiter {
-  private failures = new Map<string, { count: number; resetAt: number }>();
+const normalizeUsername = (username: string) => username.trim().toLowerCase();
 
-  isBlocked(key: string) {
-    const entry = this.failures.get(key);
-    if (!entry) {
-      return false;
-    }
-    if (entry.resetAt < Date.now()) {
-      this.failures.delete(key);
-      return false;
-    }
-    return entry.count >= MAX_FAILURES;
+/**
+ * limits failed login attempts per (ip, username) pair. Kept in memory, so a
+ * restart clears it; admins can also unlock a username (`unlock`).
+ */
+export class LoginRateLimiter {
+  private failures = new Map<
+    string,
+    { username: string; count: number; resetAt: number }
+  >();
+
+  private key(ip: string, username: string) {
+    return `${ip}|${normalizeUsername(username)}`;
   }
 
-  fail(key: string) {
-    const now = Date.now();
+  /** when the pair may try again (ms timestamp), or null if not blocked */
+  blockedUntil(ip: string, username: string) {
+    const key = this.key(ip, username);
     const entry = this.failures.get(key);
-    if (!entry || entry.resetAt < now) {
-      this.failures.set(key, { count: 1, resetAt: now + WINDOW_MS });
+    if (!entry) {
+      return null;
+    }
+    if (entry.resetAt <= Date.now()) {
+      this.failures.delete(key);
+      return null;
+    }
+    return entry.count >= MAX_FAILURES ? entry.resetAt : null;
+  }
+
+  fail(ip: string, username: string) {
+    const now = Date.now();
+    const key = this.key(ip, username);
+    const entry = this.failures.get(key);
+    if (!entry || entry.resetAt <= now) {
+      this.failures.set(key, {
+        username: normalizeUsername(username),
+        count: 1,
+        resetAt: now + WINDOW_MS,
+      });
     } else {
       entry.count++;
     }
     // keep the map from growing unbounded
     if (this.failures.size > 10_000) {
       for (const [key, entry] of this.failures) {
-        if (entry.resetAt < now) {
+        if (entry.resetAt <= now) {
           this.failures.delete(key);
         }
       }
     }
   }
 
-  reset(key: string) {
-    this.failures.delete(key);
+  reset(ip: string, username: string) {
+    this.failures.delete(this.key(ip, username));
+  }
+
+  /** usernames locked out from at least one IP → until when (latest) */
+  lockedUsernames() {
+    const now = Date.now();
+    const locked = new Map<string, number>();
+    for (const entry of this.failures.values()) {
+      if (entry.count >= MAX_FAILURES && entry.resetAt > now) {
+        locked.set(
+          entry.username,
+          Math.max(locked.get(entry.username) ?? 0, entry.resetAt),
+        );
+      }
+    }
+    return locked;
+  }
+
+  /** forgets every failed attempt for this username, from any IP */
+  unlock(username: string) {
+    const normalized = normalizeUsername(username);
+    for (const [key, entry] of this.failures) {
+      if (entry.username === normalized) {
+        this.failures.delete(key);
+      }
+    }
   }
 }

@@ -20,7 +20,7 @@ import {
 import { IMAGE_MIME_RE, isValidId, randomId, toPublicUser } from "./store";
 
 import type { Config } from "./config";
-import type { Role, ViewSync } from "./protocol";
+import type { AdminUserView, Role, ViewSync } from "./protocol";
 import type { PaperHub } from "./realtime";
 import type { Database, PaperRecord, PaperStorage, UserRecord } from "./store";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -185,12 +185,17 @@ export const createApi = ({
     );
     const username = typeof body.username === "string" ? body.username : "";
     const password = typeof body.password === "string" ? body.password : "";
-    const limiterKey = `${ctx.ip}|${username.trim().toLowerCase()}`;
-
-    if (rateLimiter.isBlocked(limiterKey)) {
+    const blockedUntil = rateLimiter.blockedUntil(ctx.ip, username);
+    if (blockedUntil) {
+      const minutes = Math.max(
+        1,
+        Math.ceil((blockedUntil - Date.now()) / 60_000),
+      );
       throw new HttpError(
         429,
-        "Too many failed attempts. Try again in 15 minutes.",
+        `Too many failed attempts. Try again in ${minutes} minute${
+          minutes === 1 ? "" : "s"
+        }, or ask your admin to unlock your account.`,
       );
     }
 
@@ -200,13 +205,13 @@ export const createApi = ({
       user?.passwordHash ?? (await getDummyPasswordHash()),
     );
     if (!user || !valid) {
-      rateLimiter.fail(limiterKey);
+      rateLimiter.fail(ctx.ip, username);
       throw new HttpError(401, "Wrong username or password");
     }
     if (user.disabled) {
       throw new HttpError(403, "This account is disabled");
     }
-    rateLimiter.reset(limiterKey);
+    rateLimiter.reset(ctx.ip, username);
 
     const token = db.createSession(user.id, sessionTtlMs);
     sendJSON(
@@ -274,7 +279,23 @@ export const createApi = ({
 
   router.get("/api/users", (ctx) => {
     requireAdmin(ctx);
-    sendJSON(ctx.res, 200, { users: db.listUsers().map(toPublicUser) });
+    const locked = rateLimiter.lockedUsernames();
+    const users: AdminUserView[] = db.listUsers().map((user) => ({
+      ...toPublicUser(user),
+      lockedOutUntil: locked.get(user.username.toLowerCase()) ?? null,
+    }));
+    sendJSON(ctx.res, 200, { users });
+  });
+
+  /** lets someone who typed a wrong password too often sign in right away */
+  router.post("/api/users/:id/unlock", (ctx) => {
+    requireAdmin(ctx);
+    const user = db.getUserById(ctx.params.id);
+    if (!user) {
+      throw new HttpError(404, "User not found");
+    }
+    rateLimiter.unlock(user.username);
+    sendJSON(ctx.res, 200, { ok: true });
   });
 
   router.post("/api/users", async (ctx) => {
@@ -356,6 +377,11 @@ export const createApi = ({
     if (updates.passwordHash || updates.disabled) {
       // force re-login everywhere
       db.deleteUserSessions(user.id);
+    }
+    if (updates.passwordHash || updates.disabled === false) {
+      // a new password (or re-enabled account) should work right away, even
+      // after too many failed attempts with the old one
+      rateLimiter.unlock(user.username);
     }
     await hub.onUserChanged(user.id);
     sendJSON(ctx.res, 200, { user: toPublicUser(updated) });

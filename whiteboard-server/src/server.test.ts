@@ -250,6 +250,54 @@ describe("whiteboard server: accounts & papers", () => {
     ).toBe(403);
   });
 
+  it("locks out repeated wrong passwords until an admin unlocks", async () => {
+    const tryLogin = (password: string) =>
+      request(null, "POST", "/api/auth/login", { username: "maya", password });
+    const lockOut = async () => {
+      for (let i = 0; i < 10; i++) {
+        expect((await tryLogin("wrong")).status).toBe(401);
+      }
+    };
+    const lockedOutUntil = async (username: string) =>
+      (await request(adminCookie, "GET", "/api/users")).data.users.find(
+        (user: { username: string }) => user.username === username,
+      ).lockedOutUntil;
+
+    await lockOut();
+    // even the right password is refused while locked out
+    const blocked = await tryLogin("maya-pass");
+    expect(blocked.status).toBe(429);
+    expect(blocked.data.error).toMatch(/ask your admin to unlock/);
+    expect(await lockedOutUntil("maya")).toBeGreaterThan(Date.now());
+    expect(await lockedOutUntil("omar")).toBe(null);
+
+    // only admins unlock
+    expect(
+      (
+        await request(
+          memberCookie,
+          "POST",
+          `/api/users/${member.id}/unlock`,
+          {},
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await request(adminCookie, "POST", `/api/users/${member.id}/unlock`, {}))
+        .status,
+    ).toBe(200);
+    expect(await lockedOutUntil("maya")).toBe(null);
+    expect((await tryLogin("maya-pass")).status).toBe(200);
+
+    // resetting the password also unlocks
+    await lockOut();
+    expect((await tryLogin("maya-pass")).status).toBe(429);
+    await request(adminCookie, "PATCH", `/api/users/${member.id}`, {
+      password: "new-maya-pass",
+    });
+    expect((await tryLogin("new-maya-pass")).status).toBe(200);
+  });
+
   it("only lists papers shared with a member", async () => {
     const mine = (await request(memberCookie, "GET", "/api/papers")).data;
     const others = (await request(otherCookie, "GET", "/api/papers")).data;

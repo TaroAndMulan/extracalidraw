@@ -27,6 +27,12 @@ export interface PublicUser {
   disabled: boolean;
 }
 
+/** a user as admins see them on the People page */
+export interface AdminUserView extends PublicUser {
+  /** set while too many failed sign-ins block this username (ms timestamp) */
+  lockedOutUntil: number | null;
+}
+
 export interface PaperSummary {
   id: string;
   title: string;

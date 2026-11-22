@@ -14,7 +14,11 @@ import {
 
 import { AppHeader } from "./AppHeader";
 
-import type { PublicUser, Role } from "../../../whiteboard-server/src/protocol";
+import type {
+  AdminUserView,
+  PublicUser,
+  Role,
+} from "../../../whiteboard-server/src/protocol";
 
 /** readable random passwords that are easy to hand out */
 const generatePassword = () => {
@@ -535,7 +539,7 @@ const EditUserDialog = ({
 
 export const AdminUsers = () => {
   const { user: me } = useAuth();
-  const [users, setUsers] = useState<PublicUser[] | null>(null);
+  const [users, setUsers] = useState<AdminUserView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [bulkCreating, setBulkCreating] = useState(false);
@@ -553,7 +557,24 @@ export const AdminUsers = () => {
 
   useEffect(() => {
     load();
+    // refresh when coming back to the page, e.g. to see who just got locked out
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        load();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [load]);
+
+  const unlock = async (user: AdminUserView) => {
+    try {
+      await api.unlockUser(user.id);
+    } catch (error: any) {
+      setError(error.message);
+    }
+    load();
+  };
 
   const filtered = (users ?? []).filter((user) =>
     `${user.displayName} ${user.username}`
@@ -633,11 +654,33 @@ export const AdminUsers = () => {
                           disabled
                         </span>
                       )}
+                      {user.lockedOutUntil && (
+                        <span
+                          className="wb-badge wb-badge--danger"
+                          title={`Too many wrong passwords. Can try again at ${new Date(
+                            user.lockedOutUntil,
+                          ).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}, or unlock now.`}
+                        >
+                          locked out
+                        </span>
+                      )}
                     </td>
                     <td className="wb-muted wb-small">
                       {timeAgo(user.createdAt)}
                     </td>
                     <td className="wb-table__actions">
+                      {user.lockedOutUntil && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => unlock(user)}
+                        >
+                          Unlock
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="ghost"

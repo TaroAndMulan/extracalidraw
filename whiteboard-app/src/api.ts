@@ -1,4 +1,5 @@
 import type {
+  AdminUserView,
   PaperSummary,
   PublicUser,
   Role,
@@ -60,7 +61,8 @@ export const api = {
     request("POST", "/api/auth/password", { currentPassword, newPassword }),
 
   // users
-  listUsers: () => request<{ users: PublicUser[] }>("GET", "/api/users"),
+  listUsers: () => request<{ users: AdminUserView[] }>("GET", "/api/users"),
+  unlockUser: (id: string) => request("POST", `/api/users/${id}/unlock`, {}),
   createUser: (input: {
     username: string;
     displayName: string;

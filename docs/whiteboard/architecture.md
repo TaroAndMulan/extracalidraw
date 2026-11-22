@@ -15,7 +15,7 @@ browser ──HTTPS──▶ Caddy or your own nginx ──▶ whiteboard-server
 | `app.ts` | Wires storage, API, socket.io and static files. Also used by the integration tests. Bootstraps/resets the admin account. |
 | `config.ts` | All environment variables (see the table in `WHITEBOARD.md`). |
 | `store.ts` | `Database` (users, sessions, papers index in `db.json`, debounced atomic writes) and `PaperStorage` (pages, images, thumbnails on disk). |
-| `auth.ts` | scrypt password hashing, session cookie helpers, login rate limiter, validation. |
+| `auth.ts` | scrypt password hashing, session cookie helpers, login rate limiter (`LoginRateLimiter`: per IP+username, in memory; admins can list and unlock locked-out usernames), validation. |
 | `http.ts` | Tiny router, JSON/body helpers, `StaticFiles` (ETag, immutable caching of `/assets/*`, brotli/gzip files from the build — compressed on first request otherwise — cached in memory, framing headers). |
 | `api.ts` | REST endpoints, permission checks for users and guests (`X-Share-Token`). |
 | `realtime.ts` | `PaperHub` (socket.io handlers, presence, follow/presenter, shared view, lock, kicking) and `LivePaper` (in-memory state of an open paper, persistence). |
@@ -51,7 +51,7 @@ Keeping it small (decisions.md → "Storage and loading"):
 | --- | --- |
 | `App.tsx` | Session check, routes (`/`, `/admin/users`, `/p/:id`, `/embed/:id`), lazy-loads the editor. |
 | `api.ts`, `router.tsx`, `auth.tsx`, `prefs.ts` | REST client, history router, auth context, theme/language prefs. |
-| `pages/` | Login, dashboard (papers, share dialog), people (incl. bulk add), header. |
+| `pages/` | Login, dashboard (papers, share dialog), people (incl. bulk add, unlocking people locked out after too many wrong passwords), header. |
 | `components/` | Small UI kit (`ui.tsx`) and `ShareSettings` (public link & embed code). |
 | `editor/session.ts` | **The core**: `PaperSession` — socket, page store, sync, reconnect, presence, follow, presenter, pages API. |
 | `editor/PaperEditor.tsx` | The editor screen: `<Excalidraw>`, page bar, status pills (lock, present), menu, share dialog, shortcuts, cover upload, PDF drop. Also used by embeds. |

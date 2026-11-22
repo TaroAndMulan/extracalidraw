@@ -134,7 +134,7 @@ cd ~/extracalidraw && git pull && cd deploy && docker compose up -d --no-build
 
 ## Using it
 
-1. **Add people** — _People_ → _Add person_, or _Add many…_ to paste a list of names (one per line) and get usernames and passwords for everyone (copy or download as CSV). Admins can reset passwords, disable or delete accounts any time.
+1. **Add people** — _People_ → _Add person_, or _Add many…_ to paste a list of names (one per line) and get usernames and passwords for everyone (copy or download as CSV). Admins can reset passwords, disable or delete accounts any time. After 10 wrong passwords within 15 minutes, a person can't sign in from that internet connection until those 15 minutes are over; they show up as _locked out_ on _People_, and **Unlock** (or resetting their password) lets them in right away.
 2. **Create a paper** — _Papers_ → _New paper_, pick who it's shared with. `⋯` on a paper lets you rename it, change who it's shared with, set up the public link/embed, duplicate it (great for reusable worksheets/templates) or delete it.
 3. **Pages** — the page bar at the bottom (`‹ Page 2 / 5 › +`) and the _Pages_ panel (top right; pin it to keep it open). _New page ▾_ offers blank, lined, grid and dotted paper, and **Import PDF or images…** (or drop a PDF onto the canvas). Imported backgrounds are locked; right-click → _Unlock_ to move them. Everyone who can draw may add, rename and reorder pages; only the owner and admins delete them.
 4. **Run a session** — top right, and always in the _Pages_ panel: _View_ (see below) and _Lock_ (view-only for everyone else); in the _Pages_ panel also _Bring everyone here_. Click someone's avatar to follow them. On smaller screens the top-right buttons shrink to icons, then make way (View/Lock stay in the _Pages_ panel, Math and Library in the menu ☰, the page bar opens the _Pages_ panel).
@@ -336,6 +336,7 @@ browser ──HTTPS──▶ Caddy or your own nginx ──▶ whiteboard-server
 - **`Bind for 127.0.0.1:3002 failed: port is already allocated`** — something else uses the port: see "Port 3002 taken?" under [nginx](#already-running-nginx-or-another-proxy).
 - **The build stops with `Killed` or exit code 137** — not enough RAM: see [Little RAM?](#little-ram-build-the-image-elsewhere).
 - **The admin password from `.env` doesn't work** — a `$` in an unquoted value is read as a variable: put the password in single quotes and reset it (see "Forgot the admin password?").
+- **“Too many failed attempts” at sign-in** — 10 wrong passwords within 15 minutes. An admin opens _People_ and taps **Unlock** next to the person marked _locked out_ (or resets their password). Locked out yourself as the only admin? Wait out the 15 minutes, or restart the server (`docker compose restart whiteboard`): failed attempts are only kept in memory.
 - **An embed shows “refused to connect”** — the site isn't listed in `EMBED_ALLOWED_ORIGINS`, or the page isn't served over HTTPS.
 - **On a tablet, my finger doesn't draw** — pen mode is on (a pen was used on this device). Tap the hand button at the end of the pen bar to let fingers draw.
 - **On a tablet, the page doesn't move right after writing** — a finger touching within half a second after the pen lifts counts as the palm; lift and try again.

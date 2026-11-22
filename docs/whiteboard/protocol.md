@@ -23,11 +23,12 @@ All mutating requests need `Content-Type: application/json` (except binary uploa
 | Method & path | Who | Notes |
 | --- | --- | --- |
 | `GET /api/health`, `GET /api/config` | anyone | `{ appName }` |
-| `POST /api/auth/login` | anyone | `{ username, password }` → sets cookie; rate-limited per IP+username |
+| `POST /api/auth/login` | anyone | `{ username, password }` → sets cookie; rate-limited per IP+username: 10 failures within 15 minutes (counted from the first) → 429 until those 15 minutes are over, even with the right password; kept in memory, so a restart clears it |
 | `POST /api/auth/logout` | anyone |  |
 | `GET /api/auth/me` | anyone | `{ user \| null }` (200 either way) |
 | `POST /api/auth/password` | user | `{ currentPassword, newPassword }`; logs out other devices |
-| `GET/POST /api/users`, `PATCH/DELETE /api/users/:id` | admin | can't remove own admin access or the last admin |
+| `GET/POST /api/users`, `PATCH/DELETE /api/users/:id` | admin | can't remove own admin access or the last admin; GET adds `lockedOutUntil` (too many failed logins); a new password or re-enabling also unlocks |
+| `POST /api/users/:id/unlock` | admin | clears the user's failed logins from every IP |
 | `GET /api/papers` | user | papers the user can access; `shareToken` only for managers |
 | `POST /api/papers` | admin | `{ title, memberIds }` |
 | `GET/PATCH/DELETE /api/papers/:id` | access / manage | PATCH: `{ title?, memberIds?, locked?, viewSync? }` |
