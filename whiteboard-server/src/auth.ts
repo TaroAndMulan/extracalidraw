@@ -153,19 +153,22 @@ export class LoginRateLimiter {
     return entry.count >= MAX_FAILURES ? entry.resetAt : null;
   }
 
+  /** counts a failed attempt; returns how many tries are left (0: blocked) */
   fail(ip: string, username: string) {
     const now = Date.now();
     const key = this.key(ip, username);
-    const entry = this.failures.get(key);
+    let entry = this.failures.get(key);
     if (!entry || entry.resetAt <= now) {
-      this.failures.set(key, {
+      entry = {
         username: normalizeUsername(username),
         count: 1,
         resetAt: now + WINDOW_MS,
-      });
+      };
+      this.failures.set(key, entry);
     } else {
       entry.count++;
     }
+    const triesLeft = Math.max(0, MAX_FAILURES - entry.count);
     // keep the map from growing unbounded
     if (this.failures.size > 10_000) {
       for (const [key, entry] of this.failures) {
@@ -174,6 +177,7 @@ export class LoginRateLimiter {
         }
       }
     }
+    return triesLeft;
   }
 
   reset(ip: string, username: string) {

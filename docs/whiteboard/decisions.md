@@ -18,6 +18,8 @@
 
 **Embeds via a secret link.** Third-party iframes don't get first-party cookies, so embeds use a per-paper token in the URL hash (never sent to servers or in `Referer`), presented when joining. Resetting the token revokes all links at once.
 
+**Sign-in: lockouts per address, which a teacher can lift.** Students type on tablets, so typos are common, and a locked-out student holds up a lesson. Failed sign-ins are counted per address + username (`LoginRateLimiter`), 10 in 15 minutes, so a stranger guessing elsewhere can't lock a student out. The last 3 tries come with a warning; an admin unlocks from _People_, and a password reset or re-enabling unlocks too (a new password must work at once). The login page's _Show_ button lets a student see what they typed. Switching the box between hidden and shown moves Chrome's cursor to the start when the page next updates, so the next letter would land in front; the button forces that update and puts the cursor back. It also doesn't take the focus, so a tablet's keyboard stays open. The address is the one the outermost of `TRUST_PROXY` proxies saw: each proxy appends to `X-Forwarded-For`, and entries to the left of theirs come from the client, who could change them on every try to dodge the limit (`clientIp`, `http.ts`). The server log names sign-ins, failures, lockouts and unlocks with the address, but only usernames that exist, never what was typed (it may be a password in the wrong box).
+
 **Templates and PDF pages are locked images.** Everyone sees exactly the same background, it appears in thumbnails, exports and print, and it reuses the image pipeline. pdf.js runs only in the importing browser (lazy-loaded); others just download the rendered page images.
 
 **Latency first.** People talk while they draw, so strokes must reach others in step with their voice. Sends are per frame with the first change immediate (no 30 ms throttle), strokes send only their new points (≈ 5× fewer bytes), and on a congested link changes merge instead of queueing. Images go over HTTP (a separate connection) when big, so they never hold up strokes; a small preview over the live connection makes them visible at once. While drawing, the cursor goes out every frame too (in step with the ink; every 33 ms when just hovering, to spare classes full of mice). Measured with `e2e/latency.mjs` (development.md).
@@ -91,7 +93,7 @@ Replacing an image's data (a preview by the full picture) needed an option on `a
 - Undo/redo history resets when switching pages (Excalidraw has no API to save and restore history per page).
 - Undo/redo only covers your own changes (as in Excalidraw collaboration).
 - One server process (no horizontal scaling); live papers are in memory.
-- Failed sign-ins are counted in memory (a restart forgets them, and lockouts) and not logged, so an admin sees that someone is locked out but not which passwords or devices failed.
+- Failed sign-ins are counted in memory: a restart forgets them, and any lockout. They are only in the server log (`docker compose logs whiteboard`), not in the app.
 - PDF import: text that relies on non-embedded fonts/CMaps (some CJK PDFs) may render with fallback fonts, as pdf.js standard fonts/CMaps aren't bundled.
 - The dashboard cover only updates from the first page and from people who can edit.
 - Guests are identified by a random id in their browser; their name is whatever they typed (or `?name=`).

@@ -7,7 +7,7 @@ import { Server } from "socket.io";
 
 import { createApi } from "./api";
 import { hashPassword } from "./auth";
-import { StaticFiles, sendJSON } from "./http";
+import { StaticFiles, clientIp, sendJSON } from "./http";
 import { PaperHub } from "./realtime";
 import { Database, PaperStorage } from "./store";
 
@@ -16,22 +16,9 @@ import type { ClientToServerEvents, ServerToClientEvents } from "./protocol";
 import type { AddressInfo } from "node:net";
 import type { IncomingMessage } from "node:http";
 
-const getClientIp = (config: Config, req: IncomingMessage) => {
-  if (config.trustProxy) {
-    const forwarded = req.headers["x-forwarded-for"];
-    const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)
-      ?.split(",")[0]
-      ?.trim();
-    if (first) {
-      return first;
-    }
-  }
-  return req.socket.remoteAddress || "unknown";
-};
-
 const isSecureRequest = (config: Config, req: IncomingMessage) =>
   (req.socket as any).encrypted === true ||
-  (config.trustProxy && req.headers["x-forwarded-proto"] === "https");
+  (config.trustProxy > 0 && req.headers["x-forwarded-proto"] === "https");
 
 /** creates the first admin, or resets its password when asked to */
 const bootstrapAdmin = async (
@@ -132,7 +119,11 @@ export const createApp = async (
     const url = new URL(req.url || "/", "http://localhost");
     if (url.pathname.startsWith("/api/")) {
       await app.api!.handle(req, res, url, {
-        ip: getClientIp(config, req),
+        ip: clientIp(
+          req.headers["x-forwarded-for"],
+          req.socket.remoteAddress,
+          config.trustProxy,
+        ),
         secure: isSecureRequest(config, req),
       });
       return;
@@ -175,7 +166,7 @@ export const createApp = async (
   });
 
   const hub = new PaperHub(io, db, storage, config);
-  app.api = createApi({ db, storage, hub, config });
+  app.api = createApi({ db, storage, hub, config, log });
   server.keepAliveTimeout = 65_000;
 
   return {

@@ -65,11 +65,14 @@ export const createApi = ({
   storage,
   hub,
   config,
+  log = () => {},
 }: {
   db: Database;
   storage: PaperStorage;
   hub: PaperHub;
   config: Config;
+  /** sign-in events (who, from where), for the server logs */
+  log?: (message: string) => void;
 }) => {
   const router = new Router<ApiContext>();
   const rateLimiter = new LoginRateLimiter();
@@ -185,18 +188,16 @@ export const createApi = ({
     );
     const username = typeof body.username === "string" ? body.username : "";
     const password = typeof body.password === "string" ? body.password : "";
-    const blockedUntil = rateLimiter.blockedUntil(ctx.ip, username);
-    if (blockedUntil) {
-      const minutes = Math.max(
-        1,
-        Math.ceil((blockedUntil - Date.now()) / 60_000),
-      );
-      throw new HttpError(
-        429,
-        `Too many failed attempts. Try again in ${minutes} minute${
-          minutes === 1 ? "" : "s"
-        }, or ask your admin to unlock your account.`,
-      );
+    const tryAgain = () => {
+      const until = rateLimiter.blockedUntil(ctx.ip, username) ?? Date.now();
+      const minutes = Math.max(1, Math.ceil((until - Date.now()) / 60_000));
+      return `Try again in ${minutes} minute${
+        minutes === 1 ? "" : "s"
+      }, or ask your admin to unlock your account.`;
+    };
+
+    if (rateLimiter.blockedUntil(ctx.ip, username)) {
+      throw new HttpError(429, `Too many failed attempts. ${tryAgain()}`);
     }
 
     const user = db.getUserByUsername(username);
@@ -205,13 +206,33 @@ export const createApi = ({
       user?.passwordHash ?? (await getDummyPasswordHash()),
     );
     if (!user || !valid) {
-      rateLimiter.fail(ctx.ip, username);
-      throw new HttpError(401, "Wrong username or password");
+      const triesLeft = rateLimiter.fail(ctx.ip, username);
+      // never log what was typed: it may be a password in the wrong box
+      const who = user ? `"${user.username}"` : "an unknown username";
+      log(
+        triesLeft
+          ? `[auth] wrong password for ${who} from ${ctx.ip} (${triesLeft} ${
+              triesLeft === 1 ? "try" : "tries"
+            } left)`
+          : `[auth] ${who} locked out from ${ctx.ip}: too many wrong passwords`,
+      );
+      throw new HttpError(
+        401,
+        triesLeft === 0
+          ? `Wrong username or password. Too many failed attempts. ${tryAgain()}`
+          : triesLeft <= 3
+          ? `Wrong username or password. ${triesLeft} ${
+              triesLeft === 1 ? "try" : "tries"
+            } left, then sign-in is blocked for a while.`
+          : "Wrong username or password",
+      );
     }
     if (user.disabled) {
+      log(`[auth] "${user.username}" can't sign in: account disabled`);
       throw new HttpError(403, "This account is disabled");
     }
     rateLimiter.reset(ctx.ip, username);
+    log(`[auth] "${user.username}" signed in from ${ctx.ip}`);
 
     const token = db.createSession(user.id, sessionTtlMs);
     sendJSON(
@@ -289,12 +310,13 @@ export const createApi = ({
 
   /** lets someone who typed a wrong password too often sign in right away */
   router.post("/api/users/:id/unlock", (ctx) => {
-    requireAdmin(ctx);
+    const admin = requireAdmin(ctx);
     const user = db.getUserById(ctx.params.id);
     if (!user) {
       throw new HttpError(404, "User not found");
     }
     rateLimiter.unlock(user.username);
+    log(`[auth] "${admin.username}" unlocked "${user.username}"`);
     sendJSON(ctx.res, 200, { ok: true });
   });
 
@@ -629,7 +651,7 @@ export const createApi = ({
       return true;
     }
     const host =
-      (config.trustProxy && (req.headers["x-forwarded-host"] as string)) ||
+      (config.trustProxy > 0 && (req.headers["x-forwarded-host"] as string)) ||
       req.headers.host;
     try {
       return new URL(origin).host === host;

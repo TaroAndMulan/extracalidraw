@@ -7,7 +7,7 @@ import {
   validateUsername,
   verifyPassword,
 } from "./auth";
-import { Router } from "./http";
+import { Router, clientIp } from "./http";
 import { isValidId } from "./store";
 
 describe("whiteboard-server auth", () => {
@@ -53,7 +53,8 @@ describe("whiteboard-server auth", () => {
     const limiter = new LoginRateLimiter();
     for (let i = 0; i < 10; i++) {
       expect(limiter.blockedUntil("ip", "maya")).toBe(null);
-      limiter.fail("ip", i % 2 ? " Maya " : "maya");
+      // returns the tries left
+      expect(limiter.fail("ip", i % 2 ? " Maya " : "maya")).toBe(9 - i);
     }
     expect(limiter.blockedUntil("ip", "maya")).toBeGreaterThan(Date.now());
     expect(limiter.blockedUntil("ip", "other")).toBe(null);
@@ -77,6 +78,26 @@ describe("whiteboard-server auth", () => {
     expect(limiter.blockedUntil("ip2", "maya")).toBe(null);
     expect(limiter.blockedUntil("ip1", "omar")).not.toBe(null);
     expect([...limiter.lockedUsernames().keys()]).toEqual(["omar"]);
+  });
+
+  it("takes the client address from the proxies' end of X-Forwarded-For", () => {
+    // one proxy (nginx's $proxy_add_x_forwarded_for): the client made up "6.6.6.6"
+    expect(clientIp("6.6.6.6, 203.0.113.9", "172.18.0.1", 1)).toBe(
+      "203.0.113.9",
+    );
+    expect(clientIp("203.0.113.9", "172.18.0.1", 1)).toBe("203.0.113.9");
+    // two proxies (a CDN in front of nginx)
+    expect(clientIp("6.6.6.6, 203.0.113.9, 198.51.100.7", "x", 2)).toBe(
+      "203.0.113.9",
+    );
+    // fewer entries than proxies: the farthest one there is
+    expect(clientIp("203.0.113.9", "x", 2)).toBe("203.0.113.9");
+    // several headers count as one list
+    expect(clientIp(["6.6.6.6", "203.0.113.9"], "x", 1)).toBe("203.0.113.9");
+    // no proxy, or no header: the socket's address
+    expect(clientIp("6.6.6.6", "::ffff:192.0.2.4", 0)).toBe("192.0.2.4");
+    expect(clientIp(undefined, "::1", 1)).toBe("::1");
+    expect(clientIp(" , ", undefined, 1)).toBe("unknown");
   });
 
   it("only accepts safe ids (they end up in file paths)", () => {

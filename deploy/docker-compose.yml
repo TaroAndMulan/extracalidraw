@@ -20,8 +20,9 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       RESET_ADMIN_PASSWORD: ${RESET_ADMIN_PASSWORD:-}
       EMBED_ALLOWED_ORIGINS: ${EMBED_ALLOWED_ORIGINS:-*}
-      # Caddy sits in front of the server
-      TRUST_PROXY: "true"
+      # Caddy (or your nginx) sits in front of the server; 2 if another proxy
+      # that adds to X-Forwarded-For is in front of that one (WHITEBOARD.md)
+      TRUST_PROXY: ${TRUST_PROXY:-true}
     volumes:
       - whiteboard-data:/data
     expose:

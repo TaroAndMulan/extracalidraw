@@ -15,8 +15,8 @@ browser ──HTTPS──▶ Caddy or your own nginx ──▶ whiteboard-server
 | `app.ts` | Wires storage, API, socket.io and static files. Also used by the integration tests. Bootstraps/resets the admin account. |
 | `config.ts` | All environment variables (see the table in `WHITEBOARD.md`). |
 | `store.ts` | `Database` (users, sessions, papers index in `db.json`, debounced atomic writes) and `PaperStorage` (pages, images, thumbnails on disk). |
-| `auth.ts` | scrypt password hashing, session cookie helpers, login rate limiter (`LoginRateLimiter`: per IP+username, in memory; admins can list and unlock locked-out usernames), validation. |
-| `http.ts` | Tiny router, JSON/body helpers, `StaticFiles` (ETag, immutable caching of `/assets/*`, brotli/gzip files from the build — compressed on first request otherwise — cached in memory, framing headers). |
+| `auth.ts` | scrypt password hashing, session cookie helpers, login rate limiter (`LoginRateLimiter`: per IP+username, in memory; tells how many tries are left; admins can list and unlock locked-out usernames), validation. Sign-in events go to the server log from `api.ts`. |
+| `http.ts` | Tiny router, JSON/body helpers, `clientIp` (the client address behind proxies), `StaticFiles` (ETag, immutable caching of `/assets/*`, brotli/gzip files from the build — compressed on first request otherwise — cached in memory, framing headers). |
 | `api.ts` | REST endpoints, permission checks for users and guests (`X-Share-Token`). |
 | `realtime.ts` | `PaperHub` (socket.io handlers, presence, follow/presenter, shared view, lock, kicking) and `LivePaper` (in-memory state of an open paper, persistence). |
 | `reconcile.ts` | Pure merge logic: version rules, validation of untrusted elements/pages, ordering, tombstone pruning. |

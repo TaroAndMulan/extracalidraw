@@ -9,6 +9,18 @@ const bool = (value: string | undefined, fallback: boolean) => {
   return ["1", "true", "yes", "on"].includes(value.toLowerCase());
 };
 
+/** `true` = 1 proxy, `false` = none, or a number of proxies */
+const proxyCount = (value: string | undefined, fallback: number) => {
+  if (value == null || value === "") {
+    return fallback;
+  }
+  const parsed = Number.parseInt(value, 10);
+  if (Number.isFinite(parsed)) {
+    return Math.max(0, parsed);
+  }
+  return bool(value, false) ? 1 : 0;
+};
+
 const int = (value: string | undefined, fallback: number) => {
   const parsed = Number.parseInt(value ?? "", 10);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -36,8 +48,12 @@ export const config = {
    * (directly or via a trusted reverse proxy)
    */
   cookieSecure: (env.COOKIE_SECURE || "auto") as "auto" | "true" | "false",
-  /** trust X-Forwarded-* headers (set when running behind Caddy/nginx) */
-  trustProxy: bool(env.TRUST_PROXY, true),
+  /**
+   * how many reverse proxies (Caddy, nginx, a CDN…) stand in front of the
+   * server; their X-Forwarded-* headers are trusted. 0 ignores the headers.
+   * The client address is the one the outermost of them saw (see `clientIp`).
+   */
+  trustProxy: proxyCount(env.TRUST_PROXY, 1),
   sessionTtlDays: int(env.SESSION_TTL_DAYS, 30),
   /** max size of a single uploaded image */
   maxFileBytes: int(env.MAX_FILE_MB, 10) * 1024 * 1024,

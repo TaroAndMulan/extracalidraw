@@ -32,22 +32,27 @@ let dataDir: string;
 let app: Awaited<ReturnType<typeof createApp>>;
 let base: string;
 const sockets: ClientSocket[] = [];
+/** what the server logged since the test started */
+const logs: string[] = [];
 
 const startServer = async (overrides: Partial<typeof defaultConfig> = {}) => {
-  app = await createApp({
-    ...defaultConfig,
-    host: "127.0.0.1",
-    port: 0,
-    dataDir,
-    staticDir: path.join(dataDir, "no-app"),
-    adminUsername: "admin",
-    adminPassword: ADMIN_PASSWORD,
-    resetAdminPassword: false,
-    persistDebounceMs: 10,
-    trustProxy: false,
-    cookieSecure: "false",
-    ...overrides,
-  });
+  app = await createApp(
+    {
+      ...defaultConfig,
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      staticDir: path.join(dataDir, "no-app"),
+      adminUsername: "admin",
+      adminPassword: ADMIN_PASSWORD,
+      resetAdminPassword: false,
+      persistDebounceMs: 10,
+      trustProxy: 0,
+      cookieSecure: "false",
+      ...overrides,
+    },
+    { log: (message) => logs.push(message) },
+  );
   base = `http://127.0.0.1:${await app.listen()}`;
 };
 
@@ -194,6 +199,7 @@ let member: PublicUser;
 let paper: PaperSummary;
 
 beforeEach(async () => {
+  logs.length = 0;
   dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "whiteboard-test-"));
   await startServer();
   adminCookie = await login("admin", ADMIN_PASSWORD);
@@ -254,16 +260,27 @@ describe("whiteboard server: accounts & papers", () => {
     const tryLogin = (password: string) =>
       request(null, "POST", "/api/auth/login", { username: "maya", password });
     const lockOut = async () => {
+      const errors: string[] = [];
       for (let i = 0; i < 10; i++) {
-        expect((await tryLogin("wrong")).status).toBe(401);
+        const response = await tryLogin("wrong");
+        expect(response.status).toBe(401);
+        errors.push(response.data.error);
       }
+      return errors;
     };
     const lockedOutUntil = async (username: string) =>
       (await request(adminCookie, "GET", "/api/users")).data.users.find(
         (user: { username: string }) => user.username === username,
       ).lockedOutUntil;
 
-    await lockOut();
+    const errors = await lockOut();
+    // a warning before the last tries, then how long it lasts
+    expect(errors.slice(0, 6)).toEqual(
+      Array(6).fill("Wrong username or password"),
+    );
+    expect(errors[6]).toMatch(/3 tries left/);
+    expect(errors[8]).toMatch(/1 try left/);
+    expect(errors[9]).toMatch(/Too many failed attempts. Try again in 15 min/);
     // even the right password is refused while locked out
     const blocked = await tryLogin("maya-pass");
     expect(blocked.status).toBe(429);
@@ -288,6 +305,25 @@ describe("whiteboard server: accounts & papers", () => {
     ).toBe(200);
     expect(await lockedOutUntil("maya")).toBe(null);
     expect((await tryLogin("maya-pass")).status).toBe(200);
+
+    // the server logs tell an admin what happened
+    expect(logs).toEqual(
+      expect.arrayContaining([
+        `[auth] wrong password for "maya" from 127.0.0.1 (9 tries left)`,
+        `[auth] "maya" locked out from 127.0.0.1: too many wrong passwords`,
+        `[auth] "admin" unlocked "maya"`,
+        `[auth] "maya" signed in from 127.0.0.1`,
+      ]),
+    );
+    // …but never what was typed as a username that doesn't exist
+    await request(null, "POST", "/api/auth/login", {
+      username: "typed-my-password",
+      password: "x",
+    });
+    expect(logs.at(-1)).toBe(
+      "[auth] wrong password for an unknown username from 127.0.0.1 (9 tries left)",
+    );
+    expect(logs.join("\n")).not.toContain("typed-my-password");
 
     // resetting the password also unlocks
     await lockOut();

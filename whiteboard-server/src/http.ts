@@ -15,6 +15,30 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * The client's address. Each proxy appends the address it got the request
+ * from to X-Forwarded-For, so with `proxies` proxies in front, the one the
+ * outermost of them saw is `proxies` from the right. Entries left of it come
+ * from the client and can be made up (e.g. to dodge the login rate limit).
+ */
+export const clientIp = (
+  forwardedFor: string | string[] | undefined,
+  socketAddress: string | undefined,
+  proxies: number,
+) => {
+  const forwarded =
+    proxies > 0
+      ? (Array.isArray(forwardedFor) ? forwardedFor.join(",") : forwardedFor)
+          ?.split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean) ?? []
+      : [];
+  const ip = forwarded.length
+    ? forwarded[Math.max(0, forwarded.length - proxies)]
+    : socketAddress || "unknown";
+  return ip.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+};
+
 export const sendJSON = (
   res: ServerResponse,
   status: number,

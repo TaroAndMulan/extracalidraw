@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { api } from "../api";
 import { Button, ErrorText, Field } from "../components/ui";
@@ -14,6 +15,23 @@ export const LoginPage = ({
 }) => {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
+
+  // switching the box between hidden and shown moves the cursor to the start
+  // (Chrome, when it next updates the page), so the next letter typed would
+  // land in front: put it back, now and once the page has updated
+  const toggleShowPassword = () => {
+    const input = passwordRef.current;
+    const start = input?.selectionStart ?? null;
+    const end = input?.selectionEnd ?? null;
+    flushSync(() => setShowPassword((show) => !show));
+    if (input && document.activeElement === input && start !== null) {
+      // let the browser update the box now (that's when the cursor jumps)
+      input.getBoundingClientRect();
+      input.setSelectionRange(start, end ?? start);
+    }
+  };
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -69,21 +87,45 @@ export const LoginPage = ({
             autoFocus
             autoComplete="username"
             autoCapitalize="none"
+            autoCorrect="off"
             spellCheck={false}
             value={username}
             onChange={(event) => setUsername(event.target.value)}
             required
           />
         </Field>
-        <Field label="Password">
-          <input
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            required
-          />
-        </Field>
+        {/* not <Field>: its <label> would wrap the Show button too */}
+        <div className="wb-field">
+          <label className="wb-field__label" htmlFor="wb-login-password">
+            Password
+          </label>
+          <div className="wb-input-row">
+            <input
+              id="wb-login-password"
+              ref={passwordRef}
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-pressed={showPassword}
+              aria-controls="wb-login-password"
+              title={showPassword ? "Hide the password" : "Show the password"}
+              // keep the focus (and a tablet's keyboard) in the password box
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={toggleShowPassword}
+            >
+              {showPassword ? "Hide" : "Show"}
+            </Button>
+          </div>
+        </div>
         <ErrorText>{error}</ErrorText>
         <Button
           type="submit"
