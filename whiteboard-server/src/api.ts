@@ -288,6 +288,8 @@ export const createApi = ({
     }
     db.updateUser(user.id, {
       passwordHash: await hashPassword(body.newPassword as string),
+      // their own choice: never kept readable (admins see "their own")
+      ownPassword: true,
     });
     // log out other devices
     db.deleteUserSessions(user.id, ctx.token ?? undefined);
@@ -304,6 +306,8 @@ export const createApi = ({
     const users: AdminUserView[] = db.listUsers().map((user) => ({
       ...toPublicUser(user),
       lockedOutUntil: locked.get(user.username.toLowerCase()) ?? null,
+      password: user.givenPassword ?? null,
+      ownPassword: !!user.ownPassword,
     }));
     sendJSON(ctx.res, 200, { users });
   });
@@ -348,6 +352,8 @@ export const createApi = ({
           : username,
       role: parseRole(body.role ?? "member"),
       passwordHash: await hashPassword(body.password as string),
+      // admins see it on People (members only, see `UserRecord`)
+      givenPassword: body.password as string,
     });
     sendJSON(ctx.res, 201, { user: toPublicUser(user) });
   });
@@ -376,6 +382,7 @@ export const createApi = ({
         throw new HttpError(400, error);
       }
       updates.passwordHash = await hashPassword(body.password as string);
+      updates.givenPassword = body.password as string;
     }
     if (body.role != null) {
       updates.role = parseRole(body.role);

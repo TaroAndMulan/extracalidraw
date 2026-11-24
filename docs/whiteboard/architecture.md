@@ -14,7 +14,7 @@ browser ──HTTPS──▶ Caddy or your own nginx ──▶ whiteboard-server
 | `index.ts` | Entry point: `createApp(config)`, listen, graceful shutdown (SIGTERM saves everything). |
 | `app.ts` | Wires storage, API, socket.io and static files. Also used by the integration tests. Bootstraps/resets the admin account. |
 | `config.ts` | All environment variables (see the table in `WHITEBOARD.md`). |
-| `store.ts` | `Database` (users, sessions, papers index in `db.json`, debounced atomic writes) and `PaperStorage` (pages, images, thumbnails on disk). |
+| `store.ts` | `Database` (users, sessions, papers index in `db.json`, debounced atomic writes; `updateUser` keeps a member's admin-given password only while it is the current one) and `PaperStorage` (pages, images, thumbnails on disk). |
 | `auth.ts` | scrypt password hashing, session cookie helpers, login rate limiter (`LoginRateLimiter`: per IP+username, in memory; tells how many tries are left; admins can list and unlock locked-out usernames), validation. Sign-in events go to the server log from `api.ts`. |
 | `http.ts` | Tiny router, JSON/body helpers, `clientIp` (the client address behind proxies), `StaticFiles` (ETag, immutable caching of `/assets/*`, brotli/gzip files from the build — compressed on first request otherwise — cached in memory, framing headers). |
 | `api.ts` | REST endpoints, permission checks for users and guests (`X-Share-Token`). |
@@ -29,7 +29,7 @@ A paper is loaded into memory (`LivePaper`) the first time someone joins it and 
 ### Storage layout (`DATA_DIR`)
 
 ```
-db.json                              users, sessions (token hashes), papers index
+db.json                              users (password hashes; admin-given member passwords), sessions (token hashes), papers index
 papers/<paperId>/pages.json             page list (PageMeta[], incl. deleted pages)
 papers/<paperId>/pages/<pageId>.json.gz elements of a page, gzipped (incl. recent tombstones)
 papers/<paperId>/files/<fileId>         image bytes (fileId = SHA-1 of the content)

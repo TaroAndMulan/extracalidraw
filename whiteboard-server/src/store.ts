@@ -79,7 +79,25 @@ const readDirIfExists = async (dir: string) => {
 
 export interface UserRecord extends PublicUser {
   passwordHash: string;
+  /**
+   * the password an admin gave this member, kept readable so admins can look
+   * it up when it's forgotten. Never kept for admins, and dropped whenever
+   * the password changes some other way (see `updateUser`).
+   */
+  givenPassword?: string;
+  /** they chose their password themselves: nobody else knows it */
+  ownPassword?: boolean;
 }
+
+/** keeps `givenPassword` only where it is allowed (see `UserRecord`) */
+const tidyPasswordFields = (user: UserRecord) => {
+  if (user.role === "admin" || !user.givenPassword) {
+    delete user.givenPassword;
+  }
+  if (!user.ownPassword) {
+    delete user.ownPassword;
+  }
+};
 
 export interface SessionRecord {
   tokenHash: string;
@@ -223,6 +241,8 @@ export class Database {
     displayName: string;
     role: Role;
     passwordHash: string;
+    /** the password itself, when an admin set it (kept for members only) */
+    givenPassword?: string;
   }) {
     const user: UserRecord = {
       id: randomId(),
@@ -230,9 +250,11 @@ export class Database {
       displayName: input.displayName.trim() || input.username.trim(),
       role: input.role,
       passwordHash: input.passwordHash,
+      givenPassword: input.givenPassword,
       createdAt: Date.now(),
       disabled: false,
     };
+    tidyPasswordFields(user);
     this.data.users.push(user);
     this.save();
     return user;
@@ -241,14 +263,28 @@ export class Database {
   updateUser(
     id: string,
     updates: Partial<
-      Pick<UserRecord, "displayName" | "role" | "passwordHash" | "disabled">
+      Pick<
+        UserRecord,
+        | "displayName"
+        | "role"
+        | "passwordHash"
+        | "disabled"
+        | "givenPassword"
+        | "ownPassword"
+      >
     >,
   ) {
     const user = this.getUserById(id);
     if (!user) {
       return null;
     }
+    if (updates.passwordHash !== undefined) {
+      // a new password: what was known about the old one no longer holds
+      delete user.givenPassword;
+      delete user.ownPassword;
+    }
     Object.assign(user, updates);
+    tidyPasswordFields(user);
     this.save();
     return user;
   }

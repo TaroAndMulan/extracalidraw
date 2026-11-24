@@ -334,6 +334,82 @@ describe("whiteboard server: accounts & papers", () => {
     expect((await tryLogin("new-maya-pass")).status).toBe(200);
   });
 
+  it("shows admins the passwords they gave members, until those change", async () => {
+    const passwordOf = async (username: string) => {
+      const { users } = (await request(adminCookie, "GET", "/api/users")).data;
+      const user = users.find(
+        (user: { username: string }) => user.username === username,
+      );
+      return { password: user.password, ownPassword: user.ownPassword };
+    };
+    const omarId = (
+      await request(adminCookie, "GET", "/api/users")
+    ).data.users.find(
+      (user: { username: string }) => user.username === "omar",
+    ).id;
+
+    // members: the password the admin gave them; admins: never
+    expect(await passwordOf("maya")).toEqual({
+      password: "maya-pass",
+      ownPassword: false,
+    });
+    expect(await passwordOf("admin")).toEqual({
+      password: null,
+      ownPassword: false,
+    });
+    await request(adminCookie, "POST", "/api/users", {
+      username: "lee",
+      password: "lee-pass-1",
+      role: "admin",
+    });
+    expect((await passwordOf("lee")).password).toBe(null);
+
+    // only admins see it: not in what members (or anyone signing in) get
+    const me = await request(memberCookie, "GET", "/api/auth/me");
+    expect(JSON.stringify(me.data)).not.toContain("maya-pass");
+    const signIn = await request(null, "POST", "/api/auth/login", {
+      username: "maya",
+      password: "maya-pass",
+    });
+    expect(JSON.stringify(signIn.data)).not.toContain("maya-pass");
+
+    // they choose their own: nobody sees it
+    expect(
+      (
+        await request(memberCookie, "POST", "/api/auth/password", {
+          currentPassword: "maya-pass",
+          newPassword: "my-secret-1",
+        })
+      ).status,
+    ).toBe(200);
+    expect(await passwordOf("maya")).toEqual({
+      password: null,
+      ownPassword: true,
+    });
+
+    // the admin resets it: visible again
+    await request(adminCookie, "PATCH", `/api/users/${member.id}`, {
+      password: "maya-new-1",
+    });
+    expect(await passwordOf("maya")).toEqual({
+      password: "maya-new-1",
+      ownPassword: false,
+    });
+
+    // made an admin: dropped, and not back when made a member again
+    await request(adminCookie, "PATCH", `/api/users/${omarId}`, {
+      role: "admin",
+    });
+    expect((await passwordOf("omar")).password).toBe(null);
+    await request(adminCookie, "PATCH", `/api/users/${omarId}`, {
+      role: "member",
+    });
+    expect(await passwordOf("omar")).toEqual({
+      password: null,
+      ownPassword: false,
+    });
+  });
+
   it("only lists papers shared with a member", async () => {
     const mine = (await request(memberCookie, "GET", "/api/papers")).data;
     const others = (await request(otherCookie, "GET", "/api/papers")).data;

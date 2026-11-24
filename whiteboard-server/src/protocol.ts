@@ -31,6 +31,13 @@ export interface PublicUser {
 export interface AdminUserView extends PublicUser {
   /** set while too many failed sign-ins block this username (ms timestamp) */
   lockedOutUntil: number | null;
+  /**
+   * the password an admin gave this member; null for admins, for people who
+   * chose their own (`ownPassword`) and for passwords set before they were kept
+   */
+  password: string | null;
+  /** they changed their password themselves, so nobody else knows it */
+  ownPassword: boolean;
 }
 
 export interface PaperSummary {

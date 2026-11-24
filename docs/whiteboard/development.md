@@ -26,7 +26,7 @@ VITE_APP_WHITEBOARD_SERVER=http://localhost:3005 npm run whiteboard:dev:app
 
 | What | Command | Notes |
 | --- | --- | --- |
-| Server unit + integration | `npx vitest run whiteboard-server` | `server.test.ts` starts a real server (random port, temp data dir) and real socket.io clients: login lockout, warnings, unlock and sign-in logs, sync, cursors per page, page permissions, lock/resync, presenter, kicking, persistence across restarts, images, guest links |
+| Server unit + integration | `npx vitest run whiteboard-server` | `server.test.ts` starts a real server (random port, temp data dir) and real socket.io clients: login lockout, warnings, unlock and sign-in logs, passwords shown to admins, sync, cursors per page, page permissions, lock/resync, presenter, kicking, persistence across restarts, images, guest links |
 | Type checks | `npm run test:typecheck` | root `tsc` covers `packages/` and `whiteboard-app/`; `tsc -p whiteboard-server` covers the server (Node types) |
 | Lint / format | `npm run test:code`, `npm run test:other` | eslint must report 0 warnings |
 | Browser smoke test | `npm run whiteboard:e2e -- <url> <admin> <password>` | `whiteboard-app/e2e/smoke.mjs`: two browsers + a guest, checks sync, pages, templates, PDF import, presenter ("Follow me"), lock, embed, offline edits. Needs Playwright's Chromium (`npx playwright install chromium`) or `CHROMIUM_PATH=/path/to/chrome` |

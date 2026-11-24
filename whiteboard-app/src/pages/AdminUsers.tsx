@@ -29,6 +29,10 @@ const generatePassword = () => {
   return `${chars.slice(0, 5).join("")}-${chars.slice(5).join("")}`;
 };
 
+/** what a person needs to sign in, to paste into a message */
+const credentialsText = (username: string, password: string) =>
+  `${window.location.origin}\nUsername: ${username}\nPassword: ${password}`;
+
 const CredentialsNote = ({
   username,
   password,
@@ -37,7 +41,7 @@ const CredentialsNote = ({
   password: string;
 }) => {
   const [copied, setCopied] = useState(false);
-  const text = `${window.location.origin}\nUsername: ${username}\nPassword: ${password}`;
+  const text = credentialsText(username, password);
   return (
     <div className="wb-credentials">
       <pre>{text}</pre>
@@ -537,6 +541,60 @@ const EditUserDialog = ({
   );
 };
 
+/**
+ * The password an admin gave a member, hidden until asked for (the screen
+ * may be shared in a lesson), or why it isn't known.
+ */
+const PasswordCell = ({ user }: { user: AdminUserView }) => {
+  const [shown, setShown] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  if (user.role === "admin") {
+    // admins' passwords aren't kept
+    return null;
+  }
+  if (!user.password) {
+    return (
+      <div className="wb-password-cell wb-muted">
+        {user.ownPassword ? "password: their own" : "password not kept"}
+      </div>
+    );
+  }
+  return (
+    <div className="wb-password-cell">
+      <span className="wb-mono">{shown ? user.password : "••••••••"}</span>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-pressed={shown}
+        aria-label={`${shown ? "Hide" : "Show"} ${user.displayName}'s password`}
+        onClick={() => setShown(!shown)}
+      >
+        {shown ? "Hide" : "Show"}
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={`Copy ${user.displayName}'s sign-in details`}
+        title="Copy the address, username and password"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(
+              credentialsText(user.username, user.password!),
+            );
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          } catch {
+            setCopied(false);
+          }
+        }}
+      >
+        {copied ? "Copied ✓" : "Copy"}
+      </Button>
+    </div>
+  );
+};
+
 export const AdminUsers = () => {
   const { user: me } = useAuth();
   const [users, setUsers] = useState<AdminUserView[] | null>(null);
@@ -604,7 +662,9 @@ export const AdminUsers = () => {
         </div>
         <p className="wb-muted">
           Everyone signs in with the username and password you give them. Share
-          papers with them from the Papers page.
+          papers with them from the Papers page. Passwords you give members stay
+          here until they change their own; when it says <em>not kept</em> or{" "}
+          <em>their own</em>, reset it (Edit) to see a new one.
         </p>
         <ErrorText>{error}</ErrorText>
         {users === null ? (
@@ -615,9 +675,9 @@ export const AdminUsers = () => {
               <thead>
                 <tr>
                   <th>Name</th>
-                  <th>Username</th>
+                  <th>Username &amp; password</th>
                   <th>Role</th>
-                  <th>Added</th>
+                  <th className="wb-table__added">Added</th>
                   <th />
                 </tr>
               </thead>
@@ -640,7 +700,10 @@ export const AdminUsers = () => {
                         )}
                       </div>
                     </td>
-                    <td className="wb-mono">{user.username}</td>
+                    <td>
+                      <div className="wb-mono">{user.username}</div>
+                      <PasswordCell user={user} />
+                    </td>
                     <td>
                       <span
                         className={`wb-badge ${
@@ -668,7 +731,7 @@ export const AdminUsers = () => {
                         </span>
                       )}
                     </td>
-                    <td className="wb-muted wb-small">
+                    <td className="wb-table__added wb-muted wb-small">
                       {timeAgo(user.createdAt)}
                     </td>
                     <td className="wb-table__actions">

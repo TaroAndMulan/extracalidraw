@@ -15,7 +15,7 @@ User-facing documentation (features, install, configuration) lives in [`/WHITEBO
 
 Everything below is implemented, tested and on `main`:
 
-- **Accounts**: admin creates people (one by one or many at once), resets passwords, disables/deletes accounts, unlocks people locked out after too many wrong passwords. Roles: `admin`, `member`.
+- **Accounts**: admin creates people (one by one or many at once), sees the passwords it gave members (until they pick their own), resets passwords, disables/deletes accounts, unlocks people locked out after too many wrong passwords. Roles: `admin`, `member`.
 - **Papers**: created by admins, shared with chosen members; rename, duplicate (templates), delete; dashboard with cover thumbnails.
 - **Pages**: add (blank / lined / grid / dotted / from PDF or images), rename, reorder by drag & drop, duplicate, delete (owner/admin only); pages panel with live thumbnails; page bar; keyboard shortcuts.
 - **Real-time**: drawing, cursors, laser, selections; presence per page; follow a person; **bring everyone here**; **lock** (view-only for everyone but the owner/admins); offline edits are sent after reconnecting.
