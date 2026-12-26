@@ -17,6 +17,10 @@
  *   pen left it. Swallowed for as long as it lasts.
  * - **finger on the canvas in pen mode**: moves the view only — one finger
  *   pans, two pinch-zoom. Done here, so the editor never sees the touch.
+ *   The view follows only once the fingers really move: a hand put down
+ *   before writing shifts a little as it settles. If the pen then comes near
+ *   (hovers) or touches, or the system cancels the touch, the fingers were
+ *   that hand: they become a palm and the view goes back.
  * - everything else goes to the editor untouched: the pen, fingers on the
  *   toolbar and panels, and all touches when pen mode is off (drawing with a
  *   finger on a tablet without a pen).
@@ -37,8 +41,17 @@ export const PALM_AFTER_PEN_MS = 500;
 /** the pen counts as down only while its events keep coming, so a lost
  * pointerup can't block touch input for good */
 const PEN_DOWN_STALE_MS = 3000;
-/** finger travel after which the user is deliberately moving the view */
-const NAVIGATION_SLOP_PX = 4;
+/** finger travel before the view starts following: a hand landing on the
+ * screen shifts a little as it settles */
+export const NAVIGATION_SLOP_PX = 16;
+/** fingers that went further than this were moving the view on purpose.
+ * Less, and they may be the hand holding the pen: then the view goes back
+ * when the pen shows up, and while it hovers they need to go this far
+ * before the view follows */
+export const PALM_TRAVEL_PX = 64;
+/** the pen counts as near the screen (hovering) this long after its last
+ * event */
+export const PEN_NEAR_MS = 500;
 /** a touch event belongs to a pointer that went down this close to it */
 const TOUCH_MATCH_PX = 3;
 /** pointers whose touchstart never came are forgotten after this */
@@ -92,6 +105,12 @@ interface Point {
   y: number;
 }
 
+interface View {
+  scrollX: number;
+  scrollY: number;
+  zoom: number;
+}
+
 /** fingers on the canvas from the first one down to the last one up */
 interface FingerGesture {
   startedAt: number;
@@ -133,10 +152,17 @@ const swallow = (event: Event) => {
 const clampZoom = (zoom: number) =>
   Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 
+const viewOf = (appState: AppState): View => ({
+  scrollX: appState.scrollX,
+  scrollY: appState.scrollY,
+  zoom: appState.zoom.value,
+});
+
 /**
  * One-finger pan and two-finger pinch, anchored: the scene point that was
- * under the fingers when they landed stays under them, so the view never
- * drifts however long the gesture.
+ * under the fingers when they landed stays under them (once they go past
+ * the slop, the view catches up), so the view never drifts however long
+ * the gesture.
  */
 class FingerNavigation {
   private fingers = new Map<number, { start: Point; current: Point }>();
@@ -149,9 +175,14 @@ class FingerNavigation {
     offsetTop: number;
   } | null = null;
   /** the view as last computed (applied on the next frame) */
-  private viewport: { scrollX: number; scrollY: number; zoom: number } | null =
-    null;
+  private viewport: View | null = null;
   private frame: number | null = null;
+  /** the view before the first finger landed (see `undo`) */
+  private before: View | null = null;
+  /** how far a finger goes before the view follows */
+  private slop = NAVIGATION_SLOP_PX;
+  /** the furthest any finger got from where it landed */
+  private travel = 0;
   private moved = false;
 
   constructor(
@@ -163,7 +194,17 @@ class FingerNavigation {
 
   isActive = () => this.fingers.size > 0;
 
-  down(pointerId: number, x: number, y: number) {
+  /** no finger went far: they may be a hand resting on the screen */
+  isSmall = () => this.travel <= PALM_TRAVEL_PX;
+
+  /** `slop` is set by the gesture's first finger */
+  down(pointerId: number, x: number, y: number, slop = NAVIGATION_SLOP_PX) {
+    if (!this.fingers.size) {
+      const api = this.getAPI();
+      this.before = api ? viewOf(api.getAppState()) : null;
+      this.slop = slop;
+      this.travel = 0;
+    }
     this.fingers.set(pointerId, { start: { x, y }, current: { x, y } });
     this.rebase();
   }
@@ -174,10 +215,14 @@ class FingerNavigation {
       return;
     }
     finger.current = { x, y };
-    if (
-      !this.moved &&
-      Math.hypot(x - finger.start.x, y - finger.start.y) > NAVIGATION_SLOP_PX
-    ) {
+    this.travel = Math.max(
+      this.travel,
+      Math.hypot(x - finger.start.x, y - finger.start.y),
+    );
+    if (!this.moved) {
+      if (this.travel <= this.slop) {
+        return;
+      }
       this.moved = true;
       this.onNavigate();
     }
@@ -212,6 +257,16 @@ class FingerNavigation {
     this.rebase();
   }
 
+  /** ends the gesture of a hand that was resting on the screen: the view
+   * goes back to where it was before it landed — unless the fingers went
+   * far, then they were moving it on purpose and it stays */
+  undo() {
+    if (this.before && this.isSmall()) {
+      this.viewport = this.before;
+    }
+    this.cancel();
+  }
+
   private points() {
     return [...this.fingers.values()].slice(0, 2).map((f) => f.current);
   }
@@ -233,6 +288,8 @@ class FingerNavigation {
       this.flush();
       this.anchor = null;
       this.viewport = null;
+      this.before = null;
+      this.travel = 0;
       this.moved = false;
       return;
     }
@@ -242,11 +299,7 @@ class FingerNavigation {
       return;
     }
     const appState = api.getAppState();
-    const viewport = this.viewport ?? {
-      scrollX: appState.scrollX,
-      scrollY: appState.scrollY,
-      zoom: appState.zoom.value,
-    };
+    const viewport = this.viewport ?? viewOf(appState);
     const points = this.points();
     const center = this.center(points);
     this.anchor = {
@@ -293,6 +346,10 @@ export class TabletInput {
   /** pens on the screen → time of their last event */
   private pens = new Map<number, number>();
   private lastPenContactAt = -Infinity;
+  /** time of the pen's last event, hovering included */
+  private lastPenSeenAt = -Infinity;
+  /** whether the pen was near when the fingers moving the view landed */
+  private penNearFingers = false;
   /** touch pointers kept away from the editor */
   private claims = new Map<number, Claim>();
   /** Touch.identifier of claimed touches (touch events don't carry the
@@ -420,8 +477,15 @@ export class TabletInput {
         still: true,
         menuOpened: false,
       };
+      this.penNearFingers = now - this.lastPenSeenAt < PEN_NEAR_MS;
     }
-    this.navigation.down(event.pointerId, event.clientX, event.clientY);
+    // with the pen hovering, the hand holding it is probably landing
+    this.navigation.down(
+      event.pointerId,
+      event.clientX,
+      event.clientY,
+      this.penNearFingers ? PALM_TRAVEL_PX : NAVIGATION_SLOP_PX,
+    );
     const gesture = this.fingerGesture;
     if (!gesture) {
       return;
@@ -475,20 +539,27 @@ export class TabletInput {
     const now = this.now();
     this.pens.set(event.pointerId, now);
     this.lastPenContactAt = now;
-    // the fingers that were moving the view belong to the writing hand
-    this.fingerGesture = null;
-    this.cancelLongPress();
-    if (this.navigation.isActive()) {
-      this.navigation.cancel();
-      for (const claim of this.claims.values()) {
-        claim.role = "palm";
-      }
-    }
+    this.lastPenSeenAt = now;
+    this.fingersWerePalm();
     // the Apple Pencil has no button for the context menu: a long press
     // opens it, as a finger's does in Excalidraw without pen mode
     const api = this.options.getAPI();
     if (api && isCanvas(event.target) && isSelecting(api)) {
       this.startLongPress(event);
+    }
+  }
+
+  /** the fingers moving the view belong to the hand holding the pen: they
+   * become a palm, and what they did to the view is undone (see `undo`) */
+  private fingersWerePalm() {
+    this.fingerGesture = null;
+    this.cancelLongPress();
+    if (!this.navigation.isActive()) {
+      return;
+    }
+    this.navigation.undo();
+    for (const claim of this.claims.values()) {
+      claim.role = "palm";
     }
   }
 
@@ -551,6 +622,7 @@ export class TabletInput {
 
   private onPointerMove = (event: PointerEvent) => {
     if (event.pointerType === "pen") {
+      this.lastPenSeenAt = this.now();
       if (this.pens.has(event.pointerId)) {
         this.pens.set(event.pointerId, this.now());
         this.lastPenContactAt = this.now();
@@ -580,6 +652,7 @@ export class TabletInput {
       if (this.pens.delete(event.pointerId)) {
         this.lastPenContactAt = this.now();
       }
+      this.lastPenSeenAt = this.now();
       this.cancelLongPress(event.pointerId);
       return;
     }
@@ -589,7 +662,15 @@ export class TabletInput {
     }
     swallow(event);
     this.claims.delete(event.pointerId);
-    if (claim.role === "navigate") {
+    if (
+      claim.role === "navigate" &&
+      event.type === "pointercancel" &&
+      this.navigation.isSmall()
+    ) {
+      // the system took the touch back: Android does that when it
+      // recognizes a palm, and apps should undo what the touch did
+      this.fingersWerePalm();
+    } else if (claim.role === "navigate") {
       this.onFingerUp(event.pointerId);
     } else {
       this.fingerGesture?.down.delete(event.pointerId);
@@ -599,6 +680,15 @@ export class TabletInput {
   /** a pen near the screen: pen mode before it even touches (like
    * Excalidraw does on the first touch), so the palm can't draw */
   private onPenHover() {
+    // the pen came near after fingers landed on the canvas: they're the
+    // hand holding it (unless they had already moved the view far)
+    if (
+      this.navigation.isActive() &&
+      !this.penNearFingers &&
+      this.navigation.isSmall()
+    ) {
+      this.fingersWerePalm();
+    }
     const api = this.options.getAPI();
     if (api && !api.getAppState().penDetected) {
       api.updateScene({

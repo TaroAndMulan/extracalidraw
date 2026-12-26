@@ -1,6 +1,9 @@
 import {
   LONG_PRESS_MS,
+  NAVIGATION_SLOP_PX,
   PALM_AFTER_PEN_MS,
+  PALM_TRAVEL_PX,
+  PEN_NEAR_MS,
   TAP_MAX_MS,
   TabletInput,
   getInitialPenState,
@@ -379,6 +382,152 @@ describe("TabletInput", () => {
       expect(t.viewport()).toEqual(at);
       expect(t.seen).toEqual(["pointerdown:pen"]);
     });
+  });
+
+  describe("a hand put down before writing", () => {
+    const start = { scrollX: 0, scrollY: 0, zoom: 1 };
+
+    it("doesn't move the view while it settles", () => {
+      t = setup();
+      pointer("pointerdown", t.canvas, { id: 1, x: 400, y: 500 });
+      pointer("pointerdown", t.canvas, { id: 2, x: 460, y: 540 });
+      pointer("pointermove", t.canvas, { id: 1, x: 410, y: 506 });
+      pointer("pointermove", t.canvas, { id: 2, x: 452, y: 548 });
+      t.flushFrames();
+      expect(t.updates).toEqual([]);
+      expect(t.onNavigate).not.toHaveBeenCalled();
+    });
+
+    it("moves the view once the finger goes past the slop, catching up", () => {
+      t = setup();
+      pointer("pointerdown", t.canvas, { x: 100, y: 100 });
+      pointer("pointermove", t.canvas, { x: 100 + NAVIGATION_SLOP_PX, y: 100 });
+      t.flushFrames();
+      expect(t.updates).toEqual([]);
+      pointer("pointermove", t.canvas, { x: 130, y: 100 });
+      t.flushFrames();
+      expect(t.viewport()).toEqual({ ...start, scrollX: 30 });
+    });
+
+    it("puts the view back when the pen lands", () => {
+      t = setup();
+      pointer("pointerdown", t.canvas, { id: 1, x: 400, y: 500 });
+      pointer("pointermove", t.canvas, { id: 1, x: 430, y: 520 });
+      t.flushFrames();
+      expect(t.viewport()).toEqual({ ...start, scrollX: 30, scrollY: 20 });
+
+      pointer("pointerdown", t.canvas, { type: "pen", id: 9, x: 300, y: 300 });
+      expect(t.viewport()).toEqual(start);
+      // the hand stays a palm
+      pointer("pointermove", t.canvas, { id: 1, x: 500, y: 560 });
+      t.flushFrames();
+      pointer("pointerup", t.canvas, { id: 1, x: 500, y: 560 });
+      expect(t.viewport()).toEqual(start);
+      expect(t.seen).toEqual(["pointerdown:pen"]);
+    });
+
+    it("puts the view back when the pen comes near (hovers)", () => {
+      t = setup();
+      pointer("pointerdown", t.canvas, { id: 1, x: 400, y: 500 });
+      pointer("pointermove", t.canvas, { id: 1, x: 370, y: 540 });
+      t.flushFrames();
+      expect(t.viewport()).not.toEqual(start);
+
+      pointer("pointermove", t.canvas, {
+        type: "pen",
+        id: 9,
+        x: 300,
+        buttons: 0,
+      });
+      expect(t.viewport()).toEqual(start);
+      pointer("pointermove", t.canvas, { id: 1, x: 300, y: 600 });
+      t.flushFrames();
+      expect(t.viewport()).toEqual(start);
+    });
+
+    it("puts the view back when the system cancels the touch", () => {
+      t = setup();
+      pointer("pointerdown", t.canvas, { id: 1, x: 400, y: 500 });
+      pointer("pointermove", t.canvas, { id: 1, x: 440, y: 500 });
+      t.flushFrames();
+      pointer("pointercancel", t.canvas, { id: 1, x: 440, y: 500 });
+      expect(t.viewport()).toEqual(start);
+    });
+
+    it("keeps a pan that went far (on purpose)", () => {
+      t = setup();
+      const far = 100 + PALM_TRAVEL_PX + 20;
+      pointer("pointerdown", t.canvas, { id: 1, x: 100, y: 100 });
+      pointer("pointermove", t.canvas, { id: 1, x: far, y: 100 });
+      t.flushFrames();
+      const panned = t.viewport();
+      expect(panned.scrollX).toBe(far - 100);
+
+      // the pen coming near or landing doesn't take it back
+      pointer("pointermove", t.canvas, {
+        type: "pen",
+        id: 9,
+        x: 300,
+        buttons: 0,
+      });
+      pointer("pointermove", t.canvas, { id: 1, x: far + 10, y: 100 });
+      t.flushFrames();
+      expect(t.viewport().scrollX).toBe(far + 10 - 100);
+      pointer("pointerdown", t.canvas, { type: "pen", id: 9, x: 300, y: 300 });
+      expect(t.viewport().scrollX).toBe(far + 10 - 100);
+      // nor does a canceled touch
+      pointer("pointerup", t.canvas, { type: "pen", id: 9, x: 300, y: 300 });
+      t.advance(PALM_AFTER_PEN_MS + 100);
+      pointer("pointerdown", t.canvas, { id: 2, x: 100, y: 100 });
+      pointer("pointermove", t.canvas, { id: 2, x: far, y: 100 });
+      pointer("pointercancel", t.canvas, { id: 2, x: far, y: 100 });
+      expect(t.viewport().scrollX).toBe(2 * (far - 100) + 10);
+    });
+
+    it("needs a longer move while the pen hovers, so another hand still pans", () => {
+      t = setup();
+      pointer("pointermove", t.canvas, {
+        type: "pen",
+        id: 9,
+        x: 300,
+        buttons: 0,
+      });
+      t.advance(PEN_NEAR_MS - 100);
+      pointer("pointerdown", t.canvas, { id: 1, x: 100, y: 100 });
+      pointer("pointermove", t.canvas, {
+        id: 1,
+        x: 100 + PALM_TRAVEL_PX,
+        y: 100,
+      });
+      t.flushFrames();
+      expect(t.updates).toEqual([]);
+
+      // the pen keeps hovering: it was there before the fingers
+      pointer("pointermove", t.canvas, {
+        type: "pen",
+        id: 9,
+        x: 310,
+        buttons: 0,
+      });
+      pointer("pointermove", t.canvas, { id: 1, x: 200, y: 100 });
+      t.flushFrames();
+      expect(t.viewport()).toEqual({ ...start, scrollX: 100 });
+    });
+
+    it("doesn't count a pen that hovered a while ago", () => {
+      t = setup();
+      pointer("pointermove", t.canvas, {
+        type: "pen",
+        id: 9,
+        x: 300,
+        buttons: 0,
+      });
+      t.advance(PEN_NEAR_MS + 100);
+      pointer("pointerdown", t.canvas, { id: 1, x: 100, y: 100 });
+      pointer("pointermove", t.canvas, { id: 1, x: 130, y: 100 });
+      t.flushFrames();
+      expect(t.viewport()).toEqual({ ...start, scrollX: 30 });
+    });
 
     it("doesn't block touch for good when a pen's pointerup got lost", () => {
       t = setup();
@@ -483,7 +632,7 @@ describe("TabletInput", () => {
       pointer("pointermove", t.canvas, { x: 400, y: 380 });
       pointer("pointerup", t.canvas, { x: 400, y: 380 });
       t.flushFrames();
-      expect(t.viewport()).toEqual({ scrollX: 3, scrollY: 2, zoom: 1 });
+      expect(t.updates).toEqual([]);
     });
 
     it("opens with the pen held still (an Apple Pencil has no button)", () => {

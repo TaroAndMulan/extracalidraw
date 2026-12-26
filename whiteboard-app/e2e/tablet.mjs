@@ -252,6 +252,50 @@ const run = async () => {
       state.scrollX === before.scrollX && state.scrollY === before.scrollY,
       JSON.stringify(state),
     );
+
+    // a hand put down before writing: it settles, slides a little, then the
+    // pen comes near and writes
+    await sleep(700);
+    const strokesBeforeHand = state.strokes;
+    await input.touchStart([700, 650]);
+    for (let i = 1; i <= 4; i++) {
+      await input.touchMove([700 + i * 2, 650 + i]);
+      await sleep(16);
+    }
+    await sleep(100);
+    const settled = await editor(page);
+    for (let i = 1; i <= 4; i++) {
+      await input.touchMove([708 + i * 8, 654 + i * 4]);
+      await sleep(16);
+    }
+    await sleep(100);
+    const slid = await editor(page);
+    await input.penHover(400, 520);
+    await input.penHover(405, 525);
+    await sleep(100);
+    const hovered = await editor(page);
+    await input.stroke(410, 530, 60, 0);
+    await input.touchMove([760, 680]);
+    await input.touchEnd();
+    await sleep(200);
+    state = await editor(page);
+    const unmoved = (s) =>
+      s.scrollX === before.scrollX &&
+      s.scrollY === before.scrollY &&
+      s.zoom === before.zoom;
+    check(
+      "a hand put down before writing doesn't move the page as it settles",
+      unmoved(settled),
+      JSON.stringify(settled),
+    );
+    check(
+      "when it slid, the page goes back as the pen comes near, and the pen writes",
+      !unmoved(slid) &&
+        unmoved(hovered) &&
+        unmoved(state) &&
+        state.strokes === strokesBeforeHand + 1,
+      JSON.stringify({ slid, hovered, state }),
+    );
     const strokes = state.strokes;
     await sleep(700);
 
