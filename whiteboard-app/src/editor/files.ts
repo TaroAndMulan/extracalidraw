@@ -33,6 +33,8 @@ const PREVIEW_MAX_SIDE = 640;
 const PREVIEW_QUALITY = 0.7;
 const PREVIEW_MAX_BYTES = 192 * 1024;
 const LIVE_ACK_TIMEOUT_MS = 20_000;
+/** images downloaded at once for pages that aren't open (see `load`) */
+const LOAD_CONCURRENCY = 4;
 /** pictures we can shrink (not svg; gif may be animated) */
 const RASTER_MIME_RE = /^image\/(png|jpeg|webp|bmp|avif)$/;
 
@@ -79,7 +81,7 @@ export class FileSync {
   /** files known to be on the server */
   private stored = new Set<string>();
   private uploading = new Set<string>();
-  private downloading = new Set<string>();
+  private downloading = new Map<string, Promise<void>>();
   private attempts = new Map<string, number>();
   private retryTimer: number | null = null;
   private destroyed = false;
@@ -102,6 +104,10 @@ export class FileSync {
       /** the live connection, when connected */
       getSocket: () => PaperSocket | null;
       canUpload: () => boolean;
+      /** elements of all pages */
+      getAllElements: () => readonly ExcalidrawElement[];
+      /** an image's data is here (or its preview, or the full one after) */
+      onLoaded: (fileId: string) => void;
       onImageStatusChange: (fileId: string, status: "saved" | "error") => void;
     },
   ) {}
@@ -113,8 +119,14 @@ export class FileSync {
     }
   }
 
-  /** uploads new images and downloads missing ones */
-  sync(elements: readonly ExcalidrawElement[]) {
+  /**
+   * uploads new images and downloads missing ones (`download: false`: only
+   * uploads, for pages that aren't open)
+   */
+  sync(
+    elements: readonly ExcalidrawElement[],
+    { download = true }: { download?: boolean } = {},
+  ) {
     const excalidrawAPI = this.opts.getApi();
     if (!excalidrawAPI || this.destroyed) {
       return;
@@ -147,6 +159,7 @@ export class FileSync {
           this.opts.onImageStatusChange(fileId, "saved");
         }
       } else if (
+        download &&
         (element.status === "saved" || this.serverHas.has(fileId)) &&
         !this.downloading.has(fileId) &&
         (this.attempts.get(fileId) ?? 0) < MAX_ATTEMPTS
@@ -162,6 +175,52 @@ export class FileSync {
       // adding nothing makes the scene load the images it doesn't show yet
       excalidrawAPI.addFiles([]);
     }
+  }
+
+  /** tries again what failed: images of the open page, and uploads of any
+   * page (e.g. an imported PDF whose pages were never opened) */
+  private syncAll() {
+    const excalidrawAPI = this.opts.getApi();
+    if (excalidrawAPI) {
+      this.sync(excalidrawAPI.getSceneElementsIncludingDeleted());
+      this.sync(this.opts.getAllElements(), { download: false });
+    }
+  }
+
+  /** the connection is back: whatever failed gets new attempts */
+  retry() {
+    this.attempts.clear();
+    this.syncAll();
+  }
+
+  /** gets the images of these elements that we don't have yet, e.g. to
+   * print pages that weren't opened; resolves when done (or failed) */
+  async load(elements: readonly ExcalidrawElement[]) {
+    const missing = new Set<string>();
+    for (const element of elements) {
+      if (
+        element.type === "image" &&
+        element.fileId &&
+        !element.isDeleted &&
+        !this.hasFull(element.fileId) &&
+        // (others aren't on the server yet)
+        (element.status === "saved" || this.serverHas.has(element.fileId)) &&
+        (this.attempts.get(element.fileId) ?? 0) < MAX_ATTEMPTS
+      ) {
+        missing.add(element.fileId);
+      }
+    }
+    const queue = [...missing];
+    const next = async () => {
+      for (
+        let fileId = queue.shift();
+        fileId !== undefined && !this.destroyed;
+        fileId = queue.shift()
+      ) {
+        await this.download(fileId);
+      }
+    };
+    await Promise.all(Array.from({ length: LOAD_CONCURRENCY }, next));
   }
 
   /** whether we have a file's full data (not just its preview) */
@@ -248,6 +307,7 @@ export class FileSync {
       // a preview gets replaced by the full picture
       { replace: true },
     );
+    this.opts.onLoaded(fileId);
   }
 
   /**
@@ -294,10 +354,7 @@ export class FileSync {
     }
     this.retryTimer = window.setTimeout(() => {
       this.retryTimer = null;
-      const excalidrawAPI = this.opts.getApi();
-      if (excalidrawAPI) {
-        this.sync(excalidrawAPI.getSceneElementsIncludingDeleted());
-      }
+      this.syncAll();
     }, 2000);
   }
 
@@ -333,8 +390,19 @@ export class FileSync {
     }
   }
 
-  private async download(fileId: string) {
-    this.downloading.add(fileId);
+  /** (never rejects; downloads a file once, however many ask for it) */
+  private download(fileId: string) {
+    let download = this.downloading.get(fileId);
+    if (!download) {
+      download = this.fetchFile(fileId).finally(() =>
+        this.downloading.delete(fileId),
+      );
+      this.downloading.set(fileId, download);
+    }
+    return download;
+  }
+
+  private async fetchFile(fileId: string) {
     try {
       const blob = await api.fetchFile(
         this.paperId,
@@ -358,8 +426,6 @@ export class FileSync {
       if (attempts < MAX_ATTEMPTS) {
         this.scheduleRetry();
       }
-    } finally {
-      this.downloading.delete(fileId);
     }
   }
 

@@ -2,8 +2,13 @@
  * Sharing the view (page, pan & zoom) between the people in a paper.
  *
  * - **Screens differ.** A view is sent as an area of the page (scene
- *   bounds); every screen fits that area in ("contain"), so everyone sees at
- *   least what the person who moved it sees.
+ *   bounds); every screen fits that area in ("contain") between its toolbars
+ *   (`freeArea`), so everyone sees at least what the person who moved it
+ *   sees.
+ * - **Everyone sees what's written.** A screen of another shape shows more
+ *   than the shared area (a tablet, above and below a laptop's). When
+ *   someone writes there, the area slides to it (`SharedArea.reveal`): the
+ *   others' views follow, the writer's page stays still.
  * - **No drift.** In "together" mode anyone moves the view. If each move
  *   sent the mover's whole screen, a tall tablet following a wide laptop
  *   (and back) would zoom out a little more on every hand-over. Instead the
@@ -86,15 +91,54 @@ export const toScene = (rect: ScreenRect, view: View): SceneBounds => [
 const clampZoom = (zoom: number) =>
   Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 
-/** the view that shows all of `bounds`, centered ("contain") */
-export const fitView = (bounds: SceneBounds, size: Size): View => {
+export const wholeScreen = (size: Size): ScreenRect => [
+  0,
+  0,
+  size.width,
+  size.height,
+];
+
+/** space between the toolbars and the shared area */
+const TOOLBAR_GAP_PX = 8;
+
+/** the part of the screen between the toolbars at the top and the bottom
+ * (`top`, `bottom`: how far they reach into it) */
+export const freeArea = (
+  size: Size,
+  { top, bottom }: { top: number; bottom: number },
+): ScreenRect => {
+  const from = top > 0 ? top + TOOLBAR_GAP_PX : 0;
+  const to = size.height - (bottom > 0 ? bottom + TOOLBAR_GAP_PX : 0);
+  // a tiny screen (or embed) that is mostly toolbars: better under them
+  // than far too small
+  return to - from < size.height / 2
+    ? wholeScreen(size)
+    : [0, from, size.width, to];
+};
+
+/** where something goes in the space left around it, horizontally and
+ * vertically: 0 at the left/top, 1 at the right/bottom */
+type Align = readonly [number, number];
+const CENTERED: Align = [0.5, 0.5];
+
+/** the view that shows all of `bounds` in a part of the screen ("contain"),
+ * centered unless told otherwise */
+export const fitView = (
+  bounds: SceneBounds,
+  screen: ScreenRect,
+  align: Align = CENTERED,
+): View => {
   const width = Math.max(bounds[2] - bounds[0], 1e-6);
   const height = Math.max(bounds[3] - bounds[1], 1e-6);
-  const zoom = clampZoom(Math.min(size.width / width, size.height / height));
+  const screenWidth = screen[2] - screen[0];
+  const screenHeight = screen[3] - screen[1];
+  const zoom = clampZoom(Math.min(screenWidth / width, screenHeight / height));
+  const left = screen[0] + (screenWidth - width * zoom) * align[0];
+  const top = screen[1] + (screenHeight - height * zoom) * align[1];
   return {
     zoom,
-    scrollX: size.width / 2 / zoom - (bounds[0] + bounds[2]) / 2,
-    scrollY: size.height / 2 / zoom - (bounds[1] + bounds[3]) / 2,
+    scrollX: left / zoom - bounds[0],
+    scrollY: top / zoom - bounds[1],
   };
 };
 
@@ -128,35 +172,99 @@ export const interpolateView = (from: View, to: View, factor: number): View => {
   };
 };
 
+/** when the area slides to where someone writes, it goes this much further
+ * (of its size), so that it doesn't slide again with every letter… */
+const REVEAL_MARGIN = 0.15;
+/** …and at least this much */
+const REVEAL_MIN_MARGIN_PX = 12;
+
+/** where a stretch `from`–`to` starts once it's slid to contain `at`,
+ * within `min`–`max` unless `at` itself is beyond */
+const slideTo = (
+  at: number,
+  from: number,
+  to: number,
+  min: number,
+  max: number,
+) => {
+  if (at >= from && at <= to) {
+    return from;
+  }
+  const size = to - from;
+  const margin = size * REVEAL_MARGIN;
+  return at < from
+    ? Math.max(at - margin, Math.min(min, at - REVEAL_MIN_MARGIN_PX))
+    : Math.min(at + margin, Math.max(max, at + REVEAL_MIN_MARGIN_PX)) - size;
+};
+
+/** see `Align`: of a stretch of `size` starting at `from` */
+const alignOf = (from: number, size: number, min: number, max: number) => {
+  const space = max - min - size;
+  return space > 1 ? Math.min(1, Math.max(0, (from - min) / space)) : 0.5;
+};
+
 /**
  * The shared area of the page and where it is on this screen. Showing
  * someone else's area fits it in; moving the view ourselves keeps the area
  * where it is on the screen, so it moves (and zooms) with the page.
+ *
+ * `free` is the part of the screen between the toolbars (`freeArea`).
  */
 export class SharedArea {
-  /** where the shared area is on this screen; `null`: the whole screen */
+  /** where the shared area is on this screen; `null`: not known yet */
   private rect: ScreenRect | null = null;
+  /** where it goes on a screen that has space left around it: in the middle,
+   * until it slid to where we write — then it stays there, so that the page
+   * doesn't jump back when someone moves it a little */
+  private align: Align = CENTERED;
 
   /** shows an area: the view to go to */
-  show(bounds: SceneBounds, size: Size): View {
-    const view = fitView(bounds, size);
+  show(bounds: SceneBounds, free: ScreenRect): View {
+    const view = fitView(bounds, free, this.align);
     this.rect = toScreen(bounds, view);
     return view;
   }
 
   /** the area under the shared rectangle in a view (after we moved it) */
-  boundsIn(view: View, size: Size): SceneBounds {
-    return this.rect ? toScene(this.rect, view) : visibleBounds(view, size);
+  boundsIn(view: View, free: ScreenRect): SceneBounds {
+    return toScene(this.rect ?? free, view);
   }
 
   /** the screen changed size: shows the same area again */
-  resize(view: View, oldSize: Size, newSize: Size): View {
-    return this.show(this.boundsIn(view, oldSize), newSize);
+  resize(view: View, free: ScreenRect): View {
+    return this.show(this.boundsIn(view, free), free);
   }
 
-  /** from now on, what we see is what we share */
-  reset() {
-    this.rect = null;
+  /** from now on, what we see (between the toolbars) is what we share */
+  reset(free: ScreenRect) {
+    this.rect = free;
+    this.align = CENTERED;
+  }
+
+  /** whether the others see a spot of this screen too */
+  covers(x: number, y: number) {
+    const { rect } = this;
+    return (
+      !rect || (x >= rect[0] && y >= rect[1] && x <= rect[2] && y <= rect[3])
+    );
+  }
+
+  /** slides the area (not the page) to a spot of this screen that the
+   * others don't see */
+  reveal(x: number, y: number, free: ScreenRect) {
+    if (!this.rect || this.covers(x, y)) {
+      return;
+    }
+    const [left, top, right, bottom] = this.rect;
+    const width = right - left;
+    const height = bottom - top;
+    const newLeft = slideTo(x, left, right, free[0], free[2]);
+    const newTop = slideTo(y, top, bottom, free[1], free[3]);
+    this.rect = [newLeft, newTop, newLeft + width, newTop + height];
+    this.align = [
+      alignOf(newLeft, width, free[0], free[2]),
+      alignOf(newTop, height, free[1], free[3]),
+    ];
   }
 }
 

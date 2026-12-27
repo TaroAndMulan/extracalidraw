@@ -361,9 +361,11 @@ const EditorView = ({
     if (!root) {
       return;
     }
+    session.setContainer(root);
     session.liveStrokes.mount(root);
     session.viewBoxes.mount(root);
     return () => {
+      session.setContainer(null);
       session.liveStrokes.unmount();
       session.viewBoxes.unmount();
     };

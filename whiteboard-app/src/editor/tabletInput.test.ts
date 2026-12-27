@@ -454,6 +454,67 @@ describe("TabletInput", () => {
       expect(t.viewport()).toEqual(start);
     });
 
+    describe("while someone else moves the (shared) view", () => {
+      const theirs = { scrollX: 0, scrollY: 300, zoom: 1 };
+      const othersMove = () =>
+        Object.assign(t.appState, { scrollX: 0, scrollY: 300 });
+      const penNear = () =>
+        pointer("pointermove", t.canvas, {
+          type: "pen",
+          id: 9,
+          x: 300,
+          buttons: 0,
+        });
+      const penLands = () =>
+        pointer("pointerdown", t.canvas, {
+          type: "pen",
+          id: 9,
+          x: 300,
+          y: 300,
+        });
+      const systemCancels = () =>
+        pointer("pointercancel", t.canvas, { id: 1, x: 405, y: 500 });
+      const handLifts = () =>
+        pointer("pointerup", t.canvas, { id: 1, x: 405, y: 500 });
+
+      it.each([
+        ["the pen comes near", penNear],
+        ["the pen lands", penLands],
+        ["the system cancels the touch", systemCancels],
+        ["the hand lifts", handLifts],
+      ])("keeps their view when %s", (_, then) => {
+        // a hand that rested still…
+        t = setup();
+        pointer("pointerdown", t.canvas, { id: 1, x: 400, y: 500 });
+        othersMove();
+        then();
+        t.flushFrames();
+        expect(t.viewport()).toEqual(theirs);
+        t.uninstall();
+
+        // …and one that had moved the view a little
+        t = setup();
+        pointer("pointerdown", t.canvas, { id: 1, x: 400, y: 500 });
+        pointer("pointermove", t.canvas, { id: 1, x: 430, y: 520 });
+        t.flushFrames();
+        othersMove();
+        then();
+        t.flushFrames();
+        expect(t.viewport()).toEqual(theirs);
+      });
+
+      it("a finger carries on panning from there", () => {
+        t = setup();
+        pointer("pointerdown", t.canvas, { id: 1, x: 100, y: 100 });
+        pointer("pointermove", t.canvas, { id: 1, x: 200, y: 100 });
+        t.flushFrames();
+        othersMove();
+        pointer("pointermove", t.canvas, { id: 1, x: 210, y: 105 });
+        t.flushFrames();
+        expect(t.viewport()).toEqual({ scrollX: 10, scrollY: 305, zoom: 1 });
+      });
+    });
+
     it("keeps a pan that went far (on purpose)", () => {
       t = setup();
       const far = 100 + PALM_TRAVEL_PX + 20;
@@ -602,6 +663,23 @@ describe("TabletInput", () => {
       pointer("pointerup", t.canvas, { id: 1, x: 100, y: 300 });
       pointer("pointerup", t.canvas, { id: 2, x: 200, y: 300 });
       expect(t.onHistory).not.toHaveBeenCalled();
+    });
+
+    it("doesn't undo when the hand holding the hovering pen touches down", () => {
+      t = setup();
+      pointer("pointermove", t.canvas, {
+        type: "pen",
+        id: 9,
+        x: 500,
+        buttons: 0,
+      });
+      t.advance(PEN_NEAR_MS - 100);
+      tap(2);
+      expect(t.onHistory).not.toHaveBeenCalled();
+
+      t.advance(PEN_NEAR_MS);
+      tap(2);
+      expect(t.onHistory.mock.calls).toEqual([["undo"]]);
     });
 
     it("sends the editor's undo / redo shortcut", () => {

@@ -38,6 +38,22 @@ export const Modal = ({
   width?: number;
 }) => {
   const ref = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  // focus the first input (or button) for quick keyboard use. Once: the
+  // page behind may render any time, and someone may be typing here
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (body && !body.contains(document.activeElement)) {
+      (
+        body.querySelector<HTMLElement>(
+          "input:not(:disabled), select:not(:disabled), textarea:not(:disabled)",
+        ) ??
+        body.querySelector<HTMLElement>("button:not(:disabled)") ??
+        ref.current?.querySelector<HTMLElement>("button")
+      )?.focus();
+    }
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -47,10 +63,6 @@ export const Modal = ({
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
-    // focus the first input for quick keyboard use
-    ref.current
-      ?.querySelector<HTMLElement>("input, select, textarea, button")
-      ?.focus();
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [onClose]);
 
@@ -82,7 +94,9 @@ export const Modal = ({
             ✕
           </button>
         </div>
-        <div className="wb-modal__body">{children}</div>
+        <div className="wb-modal__body" ref={bodyRef}>
+          {children}
+        </div>
         {footer && <div className="wb-modal__footer">{footer}</div>}
       </div>
     </div>

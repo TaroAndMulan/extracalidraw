@@ -179,13 +179,13 @@ export const renderMath = async (source: MathSource): Promise<RenderedMath> => {
 
 /**
  * Puts a rendered formula on the board: a new image in the middle of the
- * view, or an update of `existing` (keeping the size the user gave it).
+ * view, or an update of `edited` (keeping the size the user gave it).
  */
 export const placeMath = (
   excalidrawAPI: ExcalidrawImperativeAPI,
   source: MathSource,
   rendered: RenderedMath,
-  existing: ExcalidrawImageElement | null,
+  edited: ExcalidrawImageElement | null,
 ) => {
   excalidrawAPI.addFiles([
     {
@@ -198,8 +198,10 @@ export const placeMath = (
   const mathData: MathCustomData = { ...source, baseWidth: rendered.width };
   const customData = { [MATH_CUSTOM_DATA_KEY]: mathData };
   const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
+  // as it is now: someone may have moved or erased it meanwhile
+  const existing = edited && elements.find(({ id }) => id === edited.id);
 
-  if (existing) {
+  if (existing?.type === "image" && !existing.isDeleted) {
     const previous = getMathData(existing);
     const scale = previous ? existing.width / previous.baseWidth : 1;
     const width = rendered.width * scale;

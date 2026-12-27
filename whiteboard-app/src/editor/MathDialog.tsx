@@ -149,9 +149,21 @@ export const MathDialog = ({
     });
   };
 
-  const submit = () => {
-    if (rendered && !error) {
-      onSubmit({ latex, color, fontSize, display }, rendered);
+  // renders again: the preview may lag behind what was just typed
+  const submitting = useRef(false);
+  const submit = async () => {
+    if (loading || !latex.trim() || submitting.current) {
+      return;
+    }
+    submitting.current = true;
+    const source = { latex, color, fontSize, display };
+    try {
+      onSubmit(source, await renderMath(source));
+    } catch (error: any) {
+      setRendered(null);
+      setError(error.message);
+    } finally {
+      submitting.current = false;
     }
   };
 

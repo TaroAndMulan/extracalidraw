@@ -37,6 +37,10 @@ const MAX_PNG_BYTES = 1.5 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 export const MAX_IMPORT_PAGES = 100;
 
+/** image types the server takes (see `IMAGE_MIME_RE` there) and every
+ * browser shows; others (HEIC, TIFF…) are converted */
+const SHAREABLE_IMAGE_RE = /^image\/(png|jpeg|gif|webp|svg\+xml|bmp|avif)$/;
+
 const toHex = (buffer: ArrayBuffer) =>
   [...new Uint8Array(buffer)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -184,7 +188,7 @@ async function* renderPdf(file: File) {
 const imageToBackgroundPage = async (file: File) => {
   const bitmap = await createImageBitmap(file);
   try {
-    if (file.size <= MAX_IMAGE_BYTES && file.type !== "image/heic") {
+    if (file.size <= MAX_IMAGE_BYTES && SHAREABLE_IMAGE_RE.test(file.type)) {
       return toBackgroundPage(
         baseName(file),
         file,
@@ -192,7 +196,7 @@ const imageToBackgroundPage = async (file: File) => {
         bitmap.height,
       );
     }
-    // too large to share comfortably: downscale
+    // too large to share comfortably (or an unusual format): downscale
     const scale = Math.min(
       1,
       RENDER_SIZE / Math.max(bitmap.width, bitmap.height),

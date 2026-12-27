@@ -20,6 +20,7 @@ import type {
 import { toScreen, viewOf } from "./viewSync";
 
 import type { SceneBounds } from "../../../whiteboard-server/src/protocol";
+import type { ScreenRect } from "./viewSync";
 
 type API = Pick<ExcalidrawImperativeAPI, "getAppState" | "getViewportOffsets">;
 
@@ -60,7 +61,11 @@ export class ViewBoxes {
   private boxes: ViewBox[] = [];
   private frame: number | null = null;
 
-  constructor(private getAPI: () => API | null) {}
+  constructor(
+    private getAPI: () => API | null,
+    /** the part of the screen between the toolbars */
+    private getFreeArea: () => ScreenRect | null,
+  ) {}
 
   /** above the page, below Excalidraw's interactive layer and UI (see
    * `.wb-viewboxes`) */
@@ -135,15 +140,21 @@ export class ViewBoxes {
         bottom: measured.bottom ?? 0,
         left: measured.left ?? 0,
       };
+      const free = this.boxes.length ? this.getFreeArea() : null;
       for (const box of this.boxes) {
         seen.add(box.socketId);
         const { frame, tag } = this.node(box);
         const color = colorOf(box);
         const [left, top, right, bottom] = toScreen(box.bounds, view);
         const visible = right > 0 && bottom > 0 && left < width && top < height;
-        // they see all we see (and more): nothing to point out
+        // they see all we see between the toolbars (and more): nothing to
+        // point out
         const coversScreen =
-          left <= 1 && top <= 1 && right >= width - 1 && bottom >= height - 1;
+          !!free &&
+          left <= free[0] + 1 &&
+          top <= free[1] + 1 &&
+          right >= free[2] - 1 &&
+          bottom >= free[3] - 1;
 
         frame.style.display = visible && !coversScreen ? "" : "none";
         frame.style.borderColor = color;

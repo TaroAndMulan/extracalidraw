@@ -50,19 +50,24 @@ const login = async (username, password) => {
   return response.headers.get("set-cookie").split(";")[0];
 };
 
-/** what a person sees: page, center of the screen and zoom, view mode */
+/** what a person sees: page, center and zoom, view mode. The center is the
+ * screen's, or the shared area's (between the toolbars) while on it */
 const view = (page) =>
   page.evaluate(() => {
     const { session, excalidrawAPI } = window.__whiteboard;
     const s = session.getState();
     const a = excalidrawAPI.getAppState();
+    const onShared = session.isOnSharedView();
+    const [left, top, right, bottom] =
+      (onShared && s.paper.viewSync === "view" && session.sharedArea.rect) ||
+      session.getFreeArea(excalidrawAPI);
     return {
       page: s.pages.findIndex((p) => p.id === s.currentPageId),
       mode: s.paper.viewSync,
       detached: s.viewDetached,
-      onShared: session.isOnSharedView(),
-      cx: a.width / 2 / a.zoom.value - a.scrollX,
-      cy: a.height / 2 / a.zoom.value - a.scrollY,
+      onShared,
+      cx: (left + right) / 2 / a.zoom.value - a.scrollX,
+      cy: (top + bottom) / 2 / a.zoom.value - a.scrollY,
       zoom: a.zoom.value,
       width: a.width,
     };
@@ -98,6 +103,38 @@ const untilTogether = async (first, second, timeout = 6000) => {
   }
 };
 
+/** whether the newest stroke is on this screen, clear of the toolbars */
+const newestStroke = (page) =>
+  page.evaluate(() => {
+    const { excalidrawAPI } = window.__whiteboard;
+    const a = excalidrawAPI.getAppState();
+    const e = excalidrawAPI
+      .getSceneElements()
+      .filter((element) => element.type === "freedraw")
+      .at(-1);
+    const y = (sceneY) => (sceneY + a.scrollY) * a.zoom.value;
+    const x = (sceneX) => (sceneX + a.scrollX) * a.zoom.value;
+    const toolbar = document
+      .querySelector('[data-viewport-ui="top"]')
+      .getBoundingClientRect().bottom;
+    const footer = document
+      .querySelector(".layer-ui__wrapper__footer")
+      .getBoundingClientRect().top;
+    const [top, bottom] = [y(e.y), y(e.y + e.height)];
+    return {
+      id: e.id,
+      top,
+      bottom,
+      toolbar,
+      footer,
+      visible:
+        top >= toolbar &&
+        bottom <= footer &&
+        x(e.x) >= 0 &&
+        x(e.x + e.width) <= a.width,
+    };
+  });
+
 const pan = async (page, dx, dy, steps = 6) => {
   const { width } = await view(page);
   await page.mouse.move(width / 2, 400);
@@ -118,6 +155,22 @@ const zoomIn = async (page, ticks = 3) => {
   await page.keyboard.up("Control");
 };
 
+/** the connection drops, and comes back by itself */
+const reconnect = async (page) => {
+  await page.evaluate(() =>
+    window.__whiteboard.session.socket.io.engine.close(),
+  );
+  for (const connected of [false, true]) {
+    await page.waitForFunction(
+      (connected) =>
+        (window.__whiteboard.session.getState().status === "connected") ===
+        connected,
+      connected,
+      { timeout: 15000 },
+    );
+  }
+};
+
 const openViewMenu = async (page) => {
   await page.click(".wb-topright .wb-viewmenu > button");
   await page.waitForSelector(".wb-viewmenu__menu");
@@ -129,7 +182,9 @@ const chooseMode = async (page, label) => {
 };
 
 const run = async () => {
-  const stamp = Date.now().toString(36);
+  // (several runs may start at the same time)
+  const stamp =
+    Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const adminCookie = await login(ADMIN, ADMIN_PASSWORD);
   const memberName = `view-${stamp}`;
   const { user: member } = await api(adminCookie, "POST", "/api/users", {
@@ -320,7 +375,9 @@ const run = async () => {
     );
 
     // screens of different shapes taking turns: nobody keeps zooming out
-    const startZoom = a.zoom;
+    // (the last bit of the pinch may still be on its way)
+    await sleep(500);
+    const startZoom = (await view(admin)).zoom;
     for (let i = 0; i < 4; i++) {
       await pan(i % 2 ? admin : maya, 120, 80, 3);
       await untilTogether(admin, maya);
@@ -365,6 +422,91 @@ const run = async () => {
       stillWhileDrawing && sameCenter(a, m) && !sameCenter(a, drawing),
       JSON.stringify({ stillWhileDrawing, drawing, a, m }),
     );
+
+    // the tablet shows more above and below than the laptop: what's written
+    // there is brought into everyone's view, without moving the writer's page
+    const pen = (type, x, y, buttons) =>
+      cdp.send("Input.dispatchMouseEvent", {
+        type,
+        x,
+        y,
+        button: "left",
+        buttons,
+        clickCount: type === "mouseMoved" ? 0 : 1,
+        pointerType: "pen",
+        force: buttons ? 0.6 : 0,
+      });
+    await maya.evaluate(() =>
+      window.__whiteboard.excalidrawAPI.updateScene({
+        appState: { penMode: true },
+      }),
+    );
+    await maya.keyboard.press("p");
+    for (const [where, y] of [
+      ["top", 75],
+      ["bottom", 1080],
+    ]) {
+      const page = await view(maya);
+      const still = await maya.evaluate(
+        () => window.__whiteboard.excalidrawAPI.getAppState().scrollY,
+      );
+      await pen("mousePressed", 300, y, 1);
+      for (let i = 1; i <= 8; i++) {
+        await pen("mouseMoved", 300 + i * 12, y + (i % 2) * 15, 1);
+        await sleep(16);
+      }
+      await pen("mouseReleased", 396, y, 0);
+      [a, m] = await untilTogether(admin, maya);
+      await sleep(400);
+      const [theirs, mine] = [
+        await newestStroke(maya),
+        await newestStroke(admin),
+      ];
+      const moved = await maya.evaluate(
+        (before) =>
+          window.__whiteboard.excalidrawAPI.getAppState().scrollY - before,
+        still,
+      );
+      check(
+        `together: the admin sees what's written at the ${where} of the tablet`,
+        mine.visible && mine.id === theirs.id && sameCenter(a, m),
+        JSON.stringify({ mine, theirs, a, m }),
+      );
+      check(
+        "…and the tablet's page stays still, nobody zooms",
+        moved === 0 && Math.abs(m.zoom / page.zoom - 1) < 0.001,
+        JSON.stringify({ moved, page, m }),
+      );
+    }
+
+    // the admin moves the view while the member's hand rests on the tablet:
+    // the pen coming back doesn't undo that
+    await sleep(700);
+    await touch("touchStart", [[500, 800]]);
+    await sleep(100);
+    before = await view(admin);
+    await pan(admin, 0, -300);
+    await untilTogether(admin, maya);
+    await sleep(500);
+    const scrolled = await view(admin);
+    await pen("mouseMoved", 400, 600, 0);
+    await pen("mouseMoved", 404, 600, 0);
+    await sleep(700);
+    [a, m] = await untilTogether(admin, maya);
+    check(
+      "together: a resting hand and the pen don't undo the admin's move",
+      !sameCenter(scrolled, before) &&
+        sameCenter(a, scrolled) &&
+        sameCenter(a, m),
+      JSON.stringify({ before, scrolled, a, m }),
+    );
+    await touch("touchEnd", []);
+    await maya.evaluate(() =>
+      window.__whiteboard.excalidrawAPI.updateScene({
+        appState: { penMode: false },
+      }),
+    );
+    await maya.keyboard.press("v");
 
     await maya.keyboard.press("Alt+PageDown");
     a = await until(admin, (s) => s.page === 1);
@@ -491,6 +633,20 @@ const run = async () => {
       sameCenter(a, m),
       JSON.stringify({ a, m }),
     );
+    for (const [who, page] of [
+      ["member", maya],
+      ["admin", admin],
+    ]) {
+      await reconnect(page);
+      await sleep(500);
+      await pan(admin, -100, 150);
+      [a, m] = await untilTogether(admin, maya);
+      check(
+        `follow me: goes on after the ${who}'s connection dropped`,
+        sameCenter(a, m),
+        JSON.stringify({ a, m }),
+      );
+    }
     await chooseMode(admin, "Together");
     m = await until(maya, (s) => s.mode === "view" && s.onShared);
     [a, m] = await untilTogether(admin, maya);
@@ -499,6 +655,39 @@ const run = async () => {
       m.onShared && sameCenter(a, m),
       JSON.stringify({ a, m }),
     );
+
+    // someone turns the page while the member is typing: that waits
+    await maya.keyboard.press("t");
+    await maya.mouse.click(400, 500);
+    await maya.keyboard.type("hello ");
+    await admin.keyboard.press("Alt+PageDown");
+    await sleep(600);
+    m = await view(maya);
+    await maya.keyboard.type("world");
+    await sleep(200);
+    const typedOn = m.page;
+    await maya.keyboard.press("Escape");
+    [a, m] = await untilTogether(admin, maya);
+    const texts = await admin.evaluate(() => {
+      const { session } = window.__whiteboard;
+      return session.getState().pages.map((page) =>
+        session
+          .getElements(page.id)
+          .filter((e) => e.type === "text" && !e.isDeleted)
+          .map((e) => e.text),
+      );
+    });
+    check(
+      "together: a page turn waits until the member has typed, nothing is lost",
+      typedOn === 0 &&
+        a.page === 1 &&
+        m.page === 1 &&
+        texts[0].includes("hello world") &&
+        !texts[1].length,
+      JSON.stringify({ typedOn, a, m, texts }),
+    );
+    await admin.keyboard.press("Alt+PageUp");
+    await until(maya, (s) => s.page === 0);
 
     // ---- on their own again
     await chooseMode(admin, "On their own");
@@ -511,6 +700,23 @@ const run = async () => {
       "on their own again: independent",
       m.mode === "free" && sameCenter(m, mayaFree),
       JSON.stringify(m),
+    );
+
+    // "bring everyone here" in the middle of the member's stroke
+    await maya.keyboard.press("p");
+    await maya.mouse.move(300, 500);
+    await maya.mouse.down();
+    await maya.mouse.move(350, 520, { steps: 5 });
+    await admin.evaluate(() => window.__whiteboard.session.summonEveryone());
+    await sleep(700);
+    const during = await view(maya);
+    await maya.mouse.move(400, 530, { steps: 5 });
+    await maya.mouse.up();
+    [a, m] = await untilTogether(admin, maya);
+    check(
+      "bring everyone here: comes after the member's stroke, not during it",
+      sameCenter(during, mayaFree) && sameCenter(a, m),
+      JSON.stringify({ mayaFree, during, a, m }),
     );
   } finally {
     await browser.close();

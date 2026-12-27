@@ -20,7 +20,9 @@
  *   The view follows only once the fingers really move: a hand put down
  *   before writing shifts a little as it settles. If the pen then comes near
  *   (hovers) or touches, or the system cancels the touch, the fingers were
- *   that hand: they become a palm and the view goes back.
+ *   that hand: they become a palm and the view goes back — but only what
+ *   they did to it: when the view is shared, someone else may have moved it
+ *   while the hand rested there, and that stays.
  * - everything else goes to the editor untouched: the pen, fingers on the
  *   toolbar and panels, and all touches when pen mode is off (drawing with a
  *   finger on a tablet without a pen).
@@ -54,6 +56,9 @@ export const PALM_TRAVEL_PX = 64;
 export const PEN_NEAR_MS = 500;
 /** a touch event belongs to a pointer that went down this close to it */
 const TOUCH_MATCH_PX = 3;
+/** how many views the fingers set are remembered, to tell them from someone
+ * else's (the editor applies a view a little after it's set) */
+const OWN_VIEWS = 8;
 /** pointers whose touchstart never came are forgotten after this */
 const TOUCH_MATCH_MAX_AGE_MS = 1000;
 /** a press held still this long opens the context menu */
@@ -158,6 +163,9 @@ const viewOf = (appState: AppState): View => ({
   zoom: appState.zoom.value,
 });
 
+const sameView = (a: View, b: View) =>
+  a.scrollX === b.scrollX && a.scrollY === b.scrollY && a.zoom === b.zoom;
+
 /**
  * One-finger pan and two-finger pinch, anchored: the scene point that was
  * under the fingers when they landed stays under them (once they go past
@@ -179,6 +187,8 @@ class FingerNavigation {
   private frame: number | null = null;
   /** the view before the first finger landed (see `undo`) */
   private before: View | null = null;
+  /** `before` and the last views set here, newest last */
+  private own: View[] = [];
   /** how far a finger goes before the view follows */
   private slop = NAVIGATION_SLOP_PX;
   /** the furthest any finger got from where it landed */
@@ -199,9 +209,11 @@ class FingerNavigation {
 
   /** `slop` is set by the gesture's first finger */
   down(pointerId: number, x: number, y: number, slop = NAVIGATION_SLOP_PX) {
+    this.yieldToOthers();
     if (!this.fingers.size) {
       const api = this.getAPI();
       this.before = api ? viewOf(api.getAppState()) : null;
+      this.own = this.before ? [this.before] : [];
       this.slop = slop;
       this.travel = 0;
     }
@@ -214,6 +226,7 @@ class FingerNavigation {
     if (!finger || !this.anchor) {
       return;
     }
+    this.yieldToOthers();
     finger.current = { x, y };
     this.travel = Math.max(
       this.travel,
@@ -246,6 +259,7 @@ class FingerNavigation {
   }
 
   up(pointerId: number) {
+    this.yieldToOthers();
     if (this.fingers.delete(pointerId)) {
       this.rebase();
     }
@@ -253,6 +267,7 @@ class FingerNavigation {
 
   /** ends the gesture (keeps the view where it got to) */
   cancel() {
+    this.yieldToOthers();
     this.fingers.clear();
     this.rebase();
   }
@@ -261,10 +276,33 @@ class FingerNavigation {
    * goes back to where it was before it landed — unless the fingers went
    * far, then they were moving it on purpose and it stays */
   undo() {
-    if (this.before && this.isSmall()) {
+    this.yieldToOthers();
+    if (this.before && this.moved && this.isSmall()) {
       this.viewport = this.before;
     }
     this.cancel();
+  }
+
+  /** someone else moved the view since the fingers landed (it's shared, or
+   * we follow someone): the fingers carry on from there, and there's no
+   * going back to the view before that */
+  private yieldToOthers() {
+    const api = this.getAPI();
+    if (!api || !this.fingers.size) {
+      return;
+    }
+    const current = viewOf(api.getAppState());
+    if (this.own.some((view) => sameView(view, current))) {
+      return;
+    }
+    if (this.frame !== null) {
+      this.cancelFrame(this.frame);
+      this.frame = null;
+    }
+    this.viewport = null;
+    this.before = null;
+    this.own = [current];
+    this.rebase();
   }
 
   private points() {
@@ -289,6 +327,7 @@ class FingerNavigation {
       this.anchor = null;
       this.viewport = null;
       this.before = null;
+      this.own = [];
       this.travel = 0;
       this.moved = false;
       return;
@@ -324,13 +363,12 @@ class FingerNavigation {
     if (!api || !viewport) {
       return;
     }
-    const current = api.getAppState();
-    if (
-      current.scrollX === viewport.scrollX &&
-      current.scrollY === viewport.scrollY &&
-      current.zoom.value === viewport.zoom
-    ) {
+    if (sameView(viewOf(api.getAppState()), viewport)) {
       return;
+    }
+    this.own.push(viewport);
+    if (this.own.length > OWN_VIEWS) {
+      this.own.shift();
     }
     api.updateScene({
       appState: {
@@ -528,6 +566,9 @@ export class TabletInput {
     if (
       gesture.still &&
       !gesture.menuOpened &&
+      // with the pen hovering, it's the hand holding it that touched the
+      // screen: no undo of what was just written
+      !this.penNearFingers &&
       this.now() - gesture.startedAt <= TAP_MAX_MS &&
       (gesture.maxFingers === 2 || gesture.maxFingers === 3)
     ) {

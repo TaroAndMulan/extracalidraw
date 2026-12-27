@@ -18,7 +18,6 @@ import {
   CaptureUpdateAction,
   getCommonBounds,
   getSceneVersion,
-  getVisibleSceneBounds,
   isInvisiblySmallElement,
   newElementWith,
   reconcileElements,
@@ -60,7 +59,9 @@ import {
   SharedViewTracker,
   ViewAnimator,
   fitView,
+  freeArea,
   toAppState,
+  toScene,
   viewOf,
   visibleBounds,
 } from "./viewSync";
@@ -68,7 +69,7 @@ import {
 import type { BackgroundPage } from "./importPages";
 
 import type { SentSnapshot } from "./strokePatches";
-import type { Size, View } from "./viewSync";
+import type { ScreenRect, Size, View } from "./viewSync";
 import type {
   ElementPatch,
   JoinPaperResult,
@@ -158,6 +159,11 @@ const VIEW_GLIDE_MS = 150;
 const VIEW_JUMP_MS = 400;
 /** "where others are looking": at most one update per this */
 const VIEW_BOX_INTERVAL_MS = 150;
+/** someone typing pauses this long before a page turn takes them along */
+const TYPING_PAUSE_MS = 2000;
+/** a presentation that goes on this soon after it ended is the same one (the
+ * presenter's connection dropped) */
+const PRESENTATION_RESUME_MS = 60_000;
 /** a change of the view this soon after the user touched, clicked, scrolled
  * or pressed a key is theirs (an animation of the editor's may still run) */
 const USER_INPUT_WINDOW_MS = 1500;
@@ -321,14 +327,21 @@ export class PaperSession {
     string,
     { pageId: string; bounds: SceneBounds }
   >();
-  readonly viewBoxes = new ViewBoxes(() => this.api);
+  readonly viewBoxes = new ViewBoxes(
+    () => this.api,
+    () => this.api && this.getFreeArea(this.api),
+  );
+  /** the element the editor is in (to measure its toolbars) */
+  private container: HTMLElement | null = null;
   /** people on this page, to send our view to newcomers */
   private samePagePeople = new Set<string>();
   private lastSize: Size | null = null;
   private lastInputAt = 0;
-  /** someone moved the shared view while we were drawing (see
-   * `showSharedView`) */
-  private heldSharedView: SharedView | null = null;
+  /** others' moves of our view that wait until we've finished a stroke, the
+   * newest of each kind (see `hold`) */
+  private held = new Map<"summon" | "followed" | "shared", () => void>();
+  private heldTimer: number | null = null;
+  private lastTypedAt = -Infinity;
   /** a mode we chose, until the server confirms it (see `setViewSync`) */
   private changingViewSync: ViewSync | null = null;
 
@@ -354,6 +367,12 @@ export class PaperSession {
   };
   /** the user stopped following the current presenter themselves */
   private presenterOptOut = false;
+  /** the current or last presentation (see `applyPresenter`) */
+  private presentation: {
+    userId: string | null;
+    optOut: boolean;
+    endedAt: number;
+  } | null = null;
   private listeners = new Set<() => void>();
   /** bumped whenever page contents change, for thumbnails */
   private contentListeners = new Set<
@@ -376,6 +395,9 @@ export class PaperSession {
       getApi: () => this.api,
       getSocket: () => (this.socket?.connected ? this.socket : null),
       canUpload: () => this.state.canEdit,
+      getAllElements: () =>
+        this.state.pages.flatMap((page) => [...this.getElements(page.id)]),
+      onLoaded: (fileId) => this.onFileLoaded(fileId),
       onImageStatusChange: (fileId, status) =>
         this.setImageStatus(fileId, status),
     });
@@ -523,10 +545,7 @@ export class PaperSession {
       this.relayViewport();
     });
     socket.on("paper:viewport", ({ socketId, pageId, bounds }) => {
-      if (this.state.userToFollow?.socketId !== socketId) {
-        return;
-      }
-      this.goToPage(pageId, bounds, VIEW_GLIDE_MS);
+      this.showFollowed(socketId, pageId, bounds, VIEW_GLIDE_MS);
     });
     socket.on("paper:view", (view) => {
       const show = this.viewTracker.received(view);
@@ -538,20 +557,7 @@ export class PaperSession {
       this.remoteViewBoxes.set(socketId, { pageId, bounds });
       this.refreshViewBoxes();
     });
-    socket.on("paper:summon", ({ pageId, bounds, by }) => {
-      const index = this.state.pages.findIndex((page) => page.id === pageId);
-      // everyone comes back, also those looking around on their own
-      this.setState({ viewDetached: false });
-      this.goToPage(pageId, bounds, VIEW_JUMP_MS);
-      if (index >= 0) {
-        this.toast(
-          `${by} brought everyone to ${getPageLabel(
-            this.state.pages[index],
-            index,
-          )}`,
-        );
-      }
-    });
+    socket.on("paper:summon", (data) => this.onSummon(data));
     // whether we may still draw arrives with the presence update after this
     socket.on("paper:settings", ({ locked, title, viewSync }) => {
       const paper = this.state.paper;
@@ -611,6 +617,9 @@ export class PaperSession {
     }
     if (this.pointerTimer !== null) {
       window.clearTimeout(this.pointerTimer);
+    }
+    if (this.heldTimer !== null) {
+      window.clearTimeout(this.heldTimer);
     }
     this.liveStrokes.unmount();
   }
@@ -689,6 +698,14 @@ export class PaperSession {
   /** reconnected: merge the server's state and push what we drew offline */
   private onRejoin(data: JoinPaperResult) {
     const socket = this.socket!;
+    // the server ended our presentation when the connection dropped (or
+    // hasn't noticed yet that it did): it goes on
+    const { presenter, socketId: oldSocketId } = this.state;
+    const resumesPresenting =
+      !!presenter &&
+      presenter.socketId === oldSocketId &&
+      data.canManage &&
+      (!data.presenter || data.presenter.socketId === oldSocketId);
     this.serverVersions = new Map();
     this.sentSnapshots.clear();
     this.fetching.clear();
@@ -718,15 +735,31 @@ export class PaperSession {
     // our moves on their way when the connection dropped are lost
     this.viewTracker.reset(data.sharedView ?? null);
     this.setPresence(data.presence);
-    this.applyPresenter(data.presenter);
-    this.joinSharedView(VIEW_JUMP_MS);
+    // this is a new connection to the server, which doesn't know yet whom
+    // we follow
+    const followed = this.state.userToFollow;
+    this.applyPresenter(resumesPresenting ? null : data.presenter);
+    if (followed && this.state.userToFollow?.socketId === followed.socketId) {
+      socket.emit("paper:follow", {
+        socketId: followed.socketId,
+        action: "FOLLOW",
+      });
+    }
+    if (resumesPresenting) {
+      this.setPresenting(true);
+    } else {
+      this.joinSharedView(VIEW_JUMP_MS);
+    }
 
     if (offlinePages.length && this.state.canEdit) {
       socket.emit("paper:pages", { pages: offlinePages });
     }
     if (this.state.currentPageId) {
       socket.emit("paper:presence", { pageId: this.state.currentPageId });
+      this.sendViewBox();
     }
+    // images that couldn't be sent or loaded meanwhile
+    this.files.retry();
     if (this.state.canEdit) {
       for (const page of this.pageMetas.values()) {
         if (page.id !== this.state.currentPageId) {
@@ -931,11 +964,9 @@ export class PaperSession {
       return;
     }
     this.checkResize(appState);
-    // a stroke ended: show the move that waited for it
-    if (this.heldSharedView && !isBusy(appState)) {
-      const held = this.heldSharedView;
-      this.heldSharedView = null;
-      this.showSharedView(held, VIEW_JUMP_MS);
+    // a stroke ended: show the moves that waited for it
+    if (this.held.size && !isBusy(appState)) {
+      this.releaseHeld();
     }
     const version = getSceneVersion(elements);
     if (version === this.lastSceneVersion) {
@@ -946,6 +977,12 @@ export class PaperSession {
     if (this.state.canEdit) {
       this.scheduleSend();
       this.files.sync(elements);
+    }
+    // typing: the end of the text
+    const text = appState.editingTextElement;
+    if (text) {
+      this.lastTypedAt = performance.now();
+      this.revealToOthers(text.x, text.y + text.height);
     }
   };
 
@@ -1235,6 +1272,21 @@ export class PaperSession {
     return false;
   }
 
+  /** an image arrived: the thumbnails of its pages can show it */
+  private onFileLoaded(fileId: string) {
+    for (const page of this.state.pages) {
+      const isOnPage = this.getElements(page.id).some(
+        (element) =>
+          element.type === "image" &&
+          element.fileId === fileId &&
+          !element.isDeleted,
+      );
+      if (isOnPage) {
+        this.emitContentChange(page.id, "remote");
+      }
+    }
+  }
+
   private setImageStatus(fileId: string, status: "saved" | "error") {
     // the image may be on any page (the user may have switched meanwhile)
     for (const page of this.pageMetas.values()) {
@@ -1438,9 +1490,99 @@ export class PaperSession {
     this.switchPage(pageId, "remote");
     if (bounds && this.api) {
       this.animator.go(
-        fitView(bounds, sizeOf(this.api.getAppState())),
+        fitView(bounds, this.getFreeArea(this.api)),
         samePage ? glideMs : 0,
       );
+    }
+  }
+
+  /** what the person we follow (e.g. the presenter) sees */
+  private showFollowed(
+    socketId: string,
+    pageId: string,
+    bounds: SceneBounds,
+    glideMs: number,
+  ) {
+    if (
+      this.state.userToFollow?.socketId !== socketId ||
+      this.hold("followed", pageId, () =>
+        this.showFollowed(socketId, pageId, bounds, VIEW_JUMP_MS),
+      )
+    ) {
+      return;
+    }
+    this.goToPage(pageId, bounds, glideMs);
+  }
+
+  /** the owner or an admin brings everyone to what they see */
+  private onSummon(data: {
+    pageId: string;
+    bounds: SceneBounds | null;
+    by: string;
+  }) {
+    const { pageId, bounds, by } = data;
+    if (this.hold("summon", pageId, () => this.onSummon(data))) {
+      return;
+    }
+    // everyone comes back, also those looking around on their own or
+    // following someone else
+    const { userToFollow, presenter, pages } = this.state;
+    if (userToFollow && userToFollow.socketId !== presenter?.socketId) {
+      this.follow(null);
+    }
+    this.setState({ viewDetached: false });
+    this.goToPage(pageId, bounds, VIEW_JUMP_MS);
+    const index = pages.findIndex((page) => page.id === pageId);
+    if (index >= 0) {
+      this.toast(
+        `${by} brought everyone to ${getPageLabel(pages[index], index)}`,
+      );
+    }
+  }
+
+  /**
+   * Someone else moves our view: not in the middle of a stroke (or while
+   * moving something), when the page would slide away under the pen, and no
+   * page turn in the middle of a word — what's typed next would be lost, or
+   * taken for shortcuts. Returns whether the move waits; `show` is called
+   * when it's time (and checks again whether it still applies).
+   */
+  private hold(
+    kind: "summon" | "followed" | "shared",
+    pageId: string,
+    show: () => void,
+  ) {
+    const appState = this.api?.getAppState();
+    // an older one is outdated
+    this.held.delete(kind);
+    if (!appState) {
+      return false;
+    }
+    const typingFor =
+      appState.editingTextElement && pageId !== this.state.currentPageId
+        ? this.lastTypedAt + TYPING_PAUSE_MS - performance.now()
+        : 0;
+    if (!isBusy(appState) && typingFor <= 0) {
+      return false;
+    }
+    this.held.set(kind, show);
+    if (typingFor > 0) {
+      if (this.heldTimer !== null) {
+        window.clearTimeout(this.heldTimer);
+      }
+      this.heldTimer = window.setTimeout(() => {
+        this.heldTimer = null;
+        this.releaseHeld();
+      }, typingFor);
+    }
+    return true;
+  }
+
+  private releaseHeld() {
+    const held = [...this.held.values()];
+    this.held.clear();
+    for (const show of held) {
+      show();
     }
   }
 
@@ -1572,6 +1714,10 @@ export class PaperSession {
     const me = presence.find((user) => user.socketId === this.state.socketId);
     if (me && me.canEdit !== this.state.canEdit) {
       this.setState({ canEdit: me.canEdit });
+      if (me.canEdit) {
+        // e.g. the stroke we were drawing when the paper was locked
+        this.scheduleSend();
+      }
       if (!this.state.canManage) {
         this.toast(
           me.canEdit
@@ -1615,6 +1761,14 @@ export class PaperSession {
    * POINTER_INTERVAL_MS (every frame while drawing) */
   onPointerUpdate = (payload: PointerPayload) => {
     this.pendingPointer = payload;
+    if (
+      payload.button === "down" &&
+      payload.pointersMap.size <= 1 &&
+      this.api &&
+      (payload.pointer.tool === "laser" || isBusy(this.api.getAppState()))
+    ) {
+      this.revealToOthers(payload.pointer.x, payload.pointer.y);
+    }
     if (this.pointerTimer !== null) {
       return;
     }
@@ -1721,10 +1875,13 @@ export class PaperSession {
     if (!this.followers.length || !this.api || !pageId) {
       return;
     }
-    const appState = this.api.getAppState();
+    // what we see between the toolbars: it goes between theirs
     this.socket?.emit("paper:viewport", {
       pageId,
-      bounds: visibleBounds(view ?? viewOf(appState), sizeOf(appState)),
+      bounds: toScene(
+        this.getFreeArea(this.api),
+        view ?? viewOf(this.api.getAppState()),
+      ),
     });
   }
 
@@ -1736,7 +1893,28 @@ export class PaperSession {
   private applyPresenter(presenter: Presenter | null) {
     const prev = this.state.presenter;
     if (prev?.socketId !== presenter?.socketId) {
-      this.presenterOptOut = false;
+      const last = this.presentation;
+      if (presenter) {
+        const userId =
+          this.state.presence.find(
+            (user) => user.socketId === presenter.socketId,
+          )?.userId ?? null;
+        // the presenter's connection dropped for a moment: whoever was
+        // working on their own isn't pulled away
+        const resumed =
+          !!last &&
+          last.userId !== null &&
+          last.userId === userId &&
+          performance.now() - last.endedAt < PRESENTATION_RESUME_MS;
+        this.presenterOptOut = resumed && last.optOut;
+        this.presentation = { userId, optOut: false, endedAt: Infinity };
+      } else {
+        if (last) {
+          last.optOut = this.presenterOptOut;
+          last.endedAt = performance.now();
+        }
+        this.presenterOptOut = false;
+      }
       // a presentation starts or ends: everyone together again
       this.setState({ viewDetached: false });
     }
@@ -1763,10 +1941,15 @@ export class PaperSession {
     if (!this.state.canManage) {
       return;
     }
+    if (!on && !this.socket?.connected) {
+      // the server has ended it already: don't resume it (see `onRejoin`)
+      this.applyPresenter(null);
+      return;
+    }
     this.socket?.emit("paper:present", { on });
     // when the view is shared, everyone carries on from where we are
     if (!on && this.viewSync !== "free") {
-      this.sharedArea.reset();
+      this.resetSharedArea();
       this.shareView(undefined, { force: true });
     }
   }
@@ -1779,7 +1962,10 @@ export class PaperSession {
     }
     this.socket?.emit("paper:summon", {
       pageId,
-      bounds: getVisibleSceneBounds(this.api.getAppState()) as SceneBounds,
+      bounds: toScene(
+        this.getFreeArea(this.api),
+        viewOf(this.api.getAppState()),
+      ),
     });
     // and the shared view is ours, with us on it
     if (this.isViewShared()) {
@@ -1787,7 +1973,7 @@ export class PaperSession {
         this.follow(null);
       }
       this.setState({ viewDetached: false });
-      this.sharedArea.reset();
+      this.resetSharedArea();
       this.shareView();
     }
   }
@@ -1812,6 +1998,74 @@ export class PaperSession {
       !this.state.viewDetached &&
       !this.state.userToFollow
     );
+  }
+
+  /** the editor's element, once it's there */
+  setContainer(container: HTMLElement | null) {
+    this.container = container;
+  }
+
+  /** the part of the screen between the toolbars: others' views go there
+   * (measured, so not for every pointer event) */
+  private getFreeArea(api: ExcalidrawImperativeAPI): ScreenRect {
+    const size = sizeOf(api.getAppState());
+    const { top = 0, bottom = 0 } = api.getViewportOffsets({ padding: 0 });
+    // the editor doesn't count the bar at the bottom (zoom, pages, pens)
+    const editor = this.container?.querySelector(".excalidraw-container");
+    const footer = editor?.querySelector(".layer-ui__wrapper__footer");
+    const footerRect = footer?.getBoundingClientRect();
+    return freeArea(size, {
+      top,
+      bottom:
+        editor && footerRect?.height
+          ? Math.max(
+              bottom,
+              editor.getBoundingClientRect().top + size.height - footerRect.top,
+            )
+          : bottom,
+    });
+  }
+
+  /** from now on, what we see is what everyone sees */
+  private resetSharedArea() {
+    if (this.api) {
+      this.sharedArea.reset(this.getFreeArea(this.api));
+    }
+  }
+
+  /**
+   * We're writing (drawing, moving something, typing, pointing) at a spot of
+   * the page. On a screen of another shape than the others' it may be where
+   * only we see it, e.g. at the top of a tablet: then the shared area slides
+   * there. The others' views follow; our page stays where it is.
+   */
+  private revealToOthers(x: number, y: number) {
+    const api = this.api;
+    if (
+      !api ||
+      this.viewSync !== "view" ||
+      !this.state.canEdit ||
+      !this.isOnSharedView() ||
+      // someone moved the view meanwhile: we go there after this stroke
+      this.held.has("shared") ||
+      this.animator.isAnimating
+    ) {
+      return;
+    }
+    const appState = api.getAppState();
+    const { scrollX, scrollY, zoom } = viewOf(appState);
+    const screenX = (x + scrollX) * zoom;
+    const screenY = (y + scrollY) * zoom;
+    // (the end of a long text may be off our own screen)
+    const isOnScreen =
+      screenX >= 0 &&
+      screenY >= 0 &&
+      screenX <= appState.width &&
+      screenY <= appState.height;
+    if (isOnScreen && !this.sharedArea.covers(screenX, screenY)) {
+      this.sharedArea.reveal(screenX, screenY, this.getFreeArea(api));
+      this.shareViewSoon();
+    }
   }
 
   private onUserInput = (event: Event) => {
@@ -1889,7 +2143,10 @@ export class PaperSession {
     const appState = api.getAppState();
     const bounds =
       mode === "view"
-        ? this.sharedArea.boundsIn(view ?? viewOf(appState), sizeOf(appState))
+        ? this.sharedArea.boundsIn(
+            view ?? viewOf(appState),
+            this.getFreeArea(api),
+          )
         : null;
     this.viewTracker.sent({ pageId, bounds, socketId });
     socket.emit("paper:view", { pageId, bounds }, ({ seq }) => {
@@ -1914,20 +2171,20 @@ export class PaperSession {
     }
     // what we were about to send is older
     this.shareViewSoon.cancel();
-    // in the middle of a stroke (or moving something), the page mustn't
-    // slide away under the pen: the move waits until it's done
-    if (isBusy(api.getAppState())) {
-      this.heldSharedView = view;
+    if (
+      this.hold("shared", view.pageId, () =>
+        this.showSharedView(view, VIEW_JUMP_MS),
+      )
+    ) {
       return;
     }
-    this.heldSharedView = null;
     const samePage = view.pageId === this.state.currentPageId;
     if (!samePage) {
       this.switchPage(view.pageId, "remote");
     }
     if (this.viewSync === "view" && view.bounds) {
       this.animator.go(
-        this.sharedArea.show(view.bounds, sizeOf(api.getAppState())),
+        this.sharedArea.show(view.bounds, this.getFreeArea(api)),
         samePage ? glideMs : 0,
       );
     }
@@ -1943,13 +2200,13 @@ export class PaperSession {
     if (latest && page && !page.isDeleted) {
       this.showSharedView(latest, glideMs);
     } else if (this.state.canEdit) {
-      this.sharedArea.reset();
+      this.resetSharedArea();
       this.shareView();
     }
   }
 
   private onViewSyncChange(mode: ViewSync) {
-    this.sharedArea.reset();
+    this.resetSharedArea();
     this.setState({ viewDetached: false });
     if (mode === "free") {
       this.viewTracker.reset(null);
@@ -1988,7 +2245,7 @@ export class PaperSession {
         this.follow(null);
       }
       this.setState({ viewDetached: false });
-      this.sharedArea.reset();
+      this.resetSharedArea();
       this.shareView(undefined, { mode, force: true });
     }
   }
@@ -2106,8 +2363,11 @@ export class PaperSession {
       return;
     }
     // the shared view fits in again (others don't move)
-    if (this.isOnSharedView() && this.viewSync === "view") {
-      this.animator.go(this.sharedArea.resize(viewOf(appState), last, size), 0);
+    if (this.api && this.isOnSharedView() && this.viewSync === "view") {
+      this.animator.go(
+        this.sharedArea.resize(viewOf(appState), this.getFreeArea(this.api)),
+        0,
+      );
     }
     if (this.followers.length) {
       this.relayViewportSoon();

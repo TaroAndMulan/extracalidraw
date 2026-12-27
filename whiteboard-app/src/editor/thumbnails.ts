@@ -73,7 +73,7 @@ export const renderPagePNG = async (
  * changed, so the editor stays responsive.
  */
 export class PageThumbnails {
-  private cache = new Map<string, { key: number; url: string | null }>();
+  private cache = new Map<string, { key: string; url: string | null }>();
   private stale = new Set<string>();
   private wanted = new Set<string>();
   private running = false;
@@ -158,9 +158,20 @@ export class PageThumbnails {
         }
         const elements = this.session.getElements(pageId);
         const theme = api.getAppState().theme;
-        // re-render when the theme changes too
-        const key =
-          hashElementsVersion(elements) + (theme === "dark" ? 0.5 : 0);
+        // images are loaded when a page is opened: get those of the pages
+        // on screen here too (each makes the page stale when it arrives)
+        void this.session.files.load(elements);
+        const files = api.getFiles();
+        // re-render when the theme changes or an image has arrived too
+        const key = [
+          hashElementsVersion(elements),
+          theme,
+          ...elements.flatMap((element) =>
+            element.type === "image" && element.fileId
+              ? [files[element.fileId]?.dataURL.length ?? 0]
+              : [],
+          ),
+        ].join("|");
         const cached = this.cache.get(pageId);
         this.stale.delete(pageId);
         if (cached?.key === key) {

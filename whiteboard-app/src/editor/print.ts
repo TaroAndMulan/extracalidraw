@@ -31,6 +31,11 @@ export const printAllPages = async (
   title: string,
 ) => {
   const pages = session.getState().pages;
+  // images are loaded when a page is opened: get those of the other pages
+  session.files.retry();
+  await session.files.load(
+    pages.flatMap((page) => [...session.getElements(page.id)]),
+  );
   const appState = excalidrawAPI.getAppState();
   const sheets: string[] = [];
 
