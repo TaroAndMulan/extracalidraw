@@ -341,6 +341,9 @@ export const createApi = ({
       throw new HttpError(400, passwordError);
     }
     const username = (body.username as string).trim();
+    // takes a moment: before checking the name, or the same request sent
+    // twice (a double tap) would make two accounts with it
+    const passwordHash = await hashPassword(body.password as string);
     if (db.getUserByUsername(username)) {
       throw new HttpError(409, "This username is taken");
     }
@@ -351,7 +354,7 @@ export const createApi = ({
           ? body.displayName.slice(0, 60)
           : username,
       role: parseRole(body.role ?? "member"),
-      passwordHash: await hashPassword(body.password as string),
+      passwordHash,
       // admins see it on People (members only, see `UserRecord`)
       givenPassword: body.password as string,
     });

@@ -11,6 +11,11 @@ const main = async () => {
     }, app: ${app.staticDir ?? "not served"})`,
   );
 
+  // one request or message going wrong mustn't end everyone's lesson
+  process.on("unhandledRejection", (error) => {
+    console.error("[whiteboard] unhandled error", error);
+  });
+
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) {

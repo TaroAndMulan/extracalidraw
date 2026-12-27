@@ -895,7 +895,8 @@ export class PaperHub {
         return;
       }
       const fileId = data?.fileId;
-      const mimeType = String(data?.mimeType || "").toLowerCase();
+      const mimeType =
+        typeof data?.mimeType === "string" ? data.mimeType.toLowerCase() : "";
       const isPreview = data?.preview === true;
       const buffer = Buffer.isBuffer(bytes)
         ? bytes

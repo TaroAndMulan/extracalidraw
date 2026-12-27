@@ -3,6 +3,7 @@
  * port, real socket.io clients, a temporary data directory.
  */
 import fs from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -410,6 +411,23 @@ describe("whiteboard server: accounts & papers", () => {
     });
   });
 
+  it("makes one account when the same request comes twice at once", async () => {
+    const create = () =>
+      request(adminCookie, "POST", "/api/users", {
+        username: "twice",
+        displayName: "Twice",
+        password: "twice-pass",
+      });
+    const statuses = (await Promise.all([create(), create()])).map(
+      ({ status }) => status,
+    );
+    expect(statuses.sort()).toEqual([201, 409]);
+    const { data } = await request(adminCookie, "GET", "/api/users");
+    expect(
+      data.users.filter((user: PublicUser) => user.username === "twice"),
+    ).toHaveLength(1);
+  });
+
   it("only lists papers shared with a member", async () => {
     const mine = (await request(memberCookie, "GET", "/api/papers")).data;
     const others = (await request(otherCookie, "GET", "/api/papers")).data;
@@ -429,6 +447,59 @@ describe("whiteboard server: accounts & papers", () => {
       { Origin: "https://evil.example" },
     );
     expect(response.status).toBe(403);
+  });
+});
+
+describe("whiteboard server: odd requests", () => {
+  /** sends a request as is (`fetch` would tidy up the url) */
+  const sendRaw = (target: string) =>
+    new Promise<string>((resolve, reject) => {
+      const socket = net.connect(Number(new URL(base).port), "127.0.0.1", () =>
+        socket.write(
+          `GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`,
+        ),
+      );
+      let response = "";
+      socket.setTimeout(3000, () => socket.destroy(new Error("no answer")));
+      socket.on("data", (data) => (response += data));
+      socket.on("error", reject);
+      socket.on("close", () => resolve(response.split("\r\n")[0]));
+    });
+
+  it("answers urls that aren't one, and goes on", async () => {
+    for (const target of [
+      "//",
+      "///",
+      "//?x",
+      "//:80",
+      "/\\",
+      "/%",
+      "http://",
+    ]) {
+      expect([target, await sendRaw(target)]).toEqual([
+        target,
+        expect.stringMatching(/^HTTP\/1\.1 [2-4]\d\d /),
+      ]);
+    }
+    expect((await request(null, "GET", "/api/health")).status).toBe(200);
+  });
+
+  it("answers an image whose type is no text", async () => {
+    const { data } = await request(adminCookie, "POST", "/api/papers", {
+      title: "Odd",
+    });
+    const socket = connect(adminCookie);
+    await join(socket, data.paper.id);
+    const mimeType = { toString: null } as unknown as string;
+    const result = await new Promise((resolve) =>
+      socket.emit(
+        "paper:file",
+        { fileId: "odd", mimeType },
+        new ArrayBuffer(8),
+        resolve,
+      ),
+    );
+    expect(result).toMatchObject({ ok: false });
   });
 });
 

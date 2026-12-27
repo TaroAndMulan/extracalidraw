@@ -20,6 +20,19 @@ const isSecureRequest = (config: Config, req: IncomingMessage) =>
   (req.socket as any).encrypted === true ||
   (config.trustProxy > 0 && req.headers["x-forwarded-proto"] === "https");
 
+/** the url of a request, or `null` if it isn't one: scanners send all kinds
+ * of things (`GET //`), which must not end the server for everyone */
+const parseRequestUrl = (url: string | undefined) => {
+  try {
+    // (not relative to a base: `//x` would be a host then)
+    return new URL(
+      !url || url.startsWith("/") ? `http://localhost${url || "/"}` : url,
+    );
+  } catch {
+    return null;
+  }
+};
+
 /** creates the first admin, or resets its password when asked to */
 const bootstrapAdmin = async (
   db: Database,
@@ -116,7 +129,11 @@ export const createApp = async (
 
   // no Nagle delay: small live messages (pen strokes) go out at once
   const server = http.createServer({ noDelay: true }, async (req, res) => {
-    const url = new URL(req.url || "/", "http://localhost");
+    const url = parseRequestUrl(req.url);
+    if (!url) {
+      sendJSON(res, 400, { error: "Bad request" });
+      return;
+    }
     if (url.pathname.startsWith("/api/")) {
       await app.api!.handle(req, res, url, {
         ip: clientIp(
